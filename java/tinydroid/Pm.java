@@ -57,7 +57,9 @@ public abstract class Pm extends IPackageManager.Stub {
         new File(libs).mkdirs();
         a.uid = UID;
         // an app sees itself where every phone would have it
-        if (!path.startsWith("/system/")) {
+        if (path.startsWith("/system/")) {
+            a.flags |= ApplicationInfo.FLAG_SYSTEM;
+        } else {
             String to = "/data/app/" + p.packageName + "-1";
             boolean one = p.baseCodePath.equals(path);
             Sys.named(to + "/lib/arm64", libs); Sys.named(one ? to + "/base.apk" : to, path);
@@ -342,6 +344,9 @@ public abstract class Pm extends IPackageManager.Stub {
     boolean apart(ServiceInfo s) {
         String p = s.processName;
         if (main(p) || !s.packageName.equals(app.packageName)) return false;
+        // System jobs can depend on process-specific Application state. Keep their sibling services together.
+        if (app.baseCodePath.startsWith("/system/")) for (PackageParser.Service x : app.services)
+            if (p.equals(x.info.processName) && "android.permission.BIND_JOB_SERVICE".equals(x.info.permission)) return true;
         // what is not a service may be talked to as if it were in this one
         for (PackageParser.Activity x : app.activities) if (p.equals(x.info.processName)) return false;
         for (PackageParser.Activity x : app.receivers) if (p.equals(x.info.processName)) return false;
