@@ -43,7 +43,13 @@ impl Client {
         // not through `std`: what waits in `out` may be locked by cold.rs, and the system does not open it
         let h = raw(&self.s);
         loop { match sock::recv(h, &mut b, false) { Ok((0, _)) => return false, Ok((n, _)) => self.inp.extend_from_slice(&b[..n]), Err(11) => break, Err(4) => {} Err(_) => return false } }
-        while !self.out.is_empty() { match sock::send(h, &self.out) { Ok(0) => return false, Ok(n) => { self.out.drain(..n); } Err(11) => break, Err(4) => {} Err(_) => return false } }
+        self.flush()
+    }
+    fn flush(&mut self) -> bool {
+        let mut sent = 0;
+        while sent < self.out.len() { match sock::send(raw(&self.s), &self.out[sent..]) { Ok(0) => return false, Ok(n) => sent += n, Err(11) => break, Err(4) => {} Err(_) => return false } }
+        if sent != 0 { self.out.drain(..sent); }
+        if self.out.is_empty() && self.out.capacity() > 512 << 10 { self.out = vec![]; }
         true
     }
     /// Answers plain requests and turns one into a web socket.
@@ -182,12 +188,15 @@ impl Serve {
             for (x, v) in row.iter_mut().enumerate() { *v = if short { tinydroid_core::gfx::paint::from565(l[x * 2] as u32 | (l[x * 2 + 1] as u32) << 8) } else { u32::from_le_bytes(l[x * 4..x * 4 + 4].try_into().unwrap()) | 0xff00_0000 }; }
             let mut i = 0;
             while i < row.len() {
-                let run = |i: usize| row[i..].iter().take_while(|v| **v == row[i]).count();
-                let k = run(i);
-                if k >= 3 { o.extend((k as u32).to_le_bytes()); o.extend(row[i].to_le_bytes()); i += k; continue; }
+                let solid = |j: usize| j + 2 < w && row[j] == row[j + 1] && row[j] == row[j + 2];
                 let a = i;
-                i += k;
-                while i < row.len() && i - a < 0xffff { let k = run(i); if k >= 3 { break; } i += k; }
+                if solid(i) {
+                    i += 3;
+                    while i < w && row[i] == row[a] { i += 1; }
+                    o.extend(((i - a) as u32).to_le_bytes()); o.extend(row[a].to_le_bytes()); continue;
+                }
+                i += 1;
+                while i < w && !solid(i) { i += 1; }
                 o.extend((0x8000_0000 | (i - a) as u32).to_le_bytes());
                 for v in &row[a..i] { o.extend(v.to_le_bytes()); }
             }
@@ -195,8 +204,25 @@ impl Serve {
         c.piece(if part.t == all.t { 2 } else { 0 }, &o, part.b == all.b);
         if o.capacity() <= 512 << 10 { c.pixels = o; }
         if part.b == all.b { c.busy += 1; }
-        // what the system does not take at once would have to stay here: rather wait a moment
-        for _ in 0..50 { if !c.flow() || c.out.len() < 128 << 10 { break; } crate::os::sock::wait(&[(raw(&c.s), true)], 4_000_000); }
-        if c.out.is_empty() && c.out.capacity() > 512 << 10 { c.out = vec![]; }
+        // ready() gates the next frame. Let pump drain a slow socket without stalling guest input.
+        if (part.b == all.b || c.out.len() >= 128 << 10) && !c.flush() { self.c = None; }
     }
+}
+
+#[test]
+fn fragmented_pixels() {
+    use std::io::Read;
+    let mut s = Serve::new(0).unwrap();
+    let mut peer = TcpStream::connect(s.l.local_addr().unwrap()).unwrap();
+    peer.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+    s.c = Some(Client::new(s.l.accept().unwrap().0, true));
+    let all = IRect::new(0, 0, 6, 2);
+    s.show((6, 2), &all, &IRect::new(0, 0, 6, 1), &[1u32, 1, 2, 2, 2, 3].map(u32::to_le_bytes).concat(), 24);
+    s.show((6, 2), &all, &IRect::new(0, 1, 6, 2), &[0; 12], 12);
+    let mut bytes = [0; 52];
+    peer.read_exact(&mut bytes).unwrap();
+    assert_eq!(&bytes[..14], &[2, 40, 6,0, 2,0, 0,0, 0,0, 6,0, 2,0]);
+    assert_eq!(&bytes[14..42], &[0x80000002u32, 0xff000001, 0xff000001, 3, 0xff000002, 0x80000001, 0xff000003].map(u32::to_le_bytes).concat());
+    assert_eq!(&bytes[42..], &[128, 8, 6,0,0,0, 0,0,0,255]);
+    assert_eq!(s.c.unwrap().busy, 1);
 }

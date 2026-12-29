@@ -93,7 +93,11 @@ public abstract class WebPage implements WebViewProvider, WebViewProvider.ViewDe
         WebEngine.main.post(() -> {
             if (c == null) return;
             c.onPageStarted(v, u, null);
-            if (w.data == null && !u.startsWith("about:")) error(u, "net::ERR_INTERNET_DISCONNECTED", true);
+            if (w.data == null && !u.startsWith("about:")) {
+                String why = Setelan.web().equals("off") ? tr("Web pages are turned off in the settings") : tr("Web pages can't be shown here");
+                if (!v.isShown() && (u.startsWith("https://") || u.startsWith("http://"))) Sys.host("toast 6000 " + why);
+                error(u, why, true);
+            }
             if (c != null) c.onPageFinished(v, u);
         });
     }
@@ -394,7 +398,7 @@ public abstract class WebPage implements WebViewProvider, WebViewProvider.ViewDe
     private void error(String u, String e, boolean main) {
         if (c == null) return;
         int k = code(e);
-        Log.i("tinydroid", "web: " + u.split("\\?")[0] + ": " + e);
+        Log.i("tinydroid", "web: " + e);
         c.onReceivedError(v, new Ask(u, main, false, false, "GET", null), new WebResourceError() { public int getErrorCode() { return k; } public CharSequence getDescription() { return e; } });
     }
     private static int code(String e) {
