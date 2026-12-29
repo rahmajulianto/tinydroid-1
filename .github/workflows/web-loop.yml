@@ -7,7 +7,7 @@ jobs:
   loop:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    strategy: { fail-fast: false, matrix: { k: [1, 2, 3, 4, 5, 6] } }
+    strategy: { fail-fast: false, matrix: { v: [old, new], k: [1, 2, 3, 4, 5, 6] } }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - run: A="sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=20"; $A update -q && $A install -yq clang lld openjdk-17-jdk-headless e2fsprogs zip ffmpeg adb
@@ -28,6 +28,8 @@ jobs:
             target
           key: linux-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: linux-${{ hashFiles('Cargo.lock') }}-
+      - if: matrix.v == 'old'
+        run: git apply -R tests/cast.patch
       - run: bash tools/dev/java.sh
       - run: cargo build --profile quick -p tinydroid
-      - run: google-chrome-stable --version; nproc; bash tests/web-loop.sh 14
+      - run: google-chrome-stable --version; nproc; bash tests/web-loop.sh 12 ${{ matrix.v }}
