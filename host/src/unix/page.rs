@@ -17,9 +17,11 @@ unsafe fn raw(n: libc::c_long, a: usize, b: usize, c: usize, d: usize) -> isize 
     std::arch::asm!("svc 0", in("x8") n, inlateout("x0") a as isize => r, in("x1") b, in("x2") c, in("x3") d);
     r
 }
-/// This thread. The kernel is asked only once: the lock of cold.rs is taken for each page that somebody comes back for
+// This thread. The kernel is asked only once: the lock of cold.rs is taken for each page that somebody comes back for
+std::thread_local! { static ME: std::cell::Cell<i32> = const { std::cell::Cell::new(0) }; }
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+pub(crate) fn after_fork() { ME.with(|m| m.set(0)); }
 pub fn me() -> i32 {
-    std::thread_local! { static ME: std::cell::Cell<i32> = const { std::cell::Cell::new(0) }; }
     ME.with(|m| { if m.get() == 0 { m.set(unsafe { raw(libc::SYS_gettid, 0, 0, 0, 0) as i32 }); } m.get() })
 }
 pub fn die(s: &str) -> ! { unsafe { raw(libc::SYS_write, 2, s.as_ptr() as usize, s.len(), 0); libc::abort() } }

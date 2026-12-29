@@ -120,8 +120,8 @@ impl Serve {
     pub fn hear(&mut self, pcm: &[i16]) {
         if let Some(c) = &mut self.c { if c.out.len() < 400_000 { let mut o = vec![0u8; 4]; o.extend(pcm.iter().flat_map(|v| v.to_le_bytes())); c.send(2, &o); c.flow(); } }
     }
-    /// Input in, pixels out.
-    pub fn pump(&mut self, m: &mut Machine) {
+    // The Android parent handles only the handshake, never guest input.
+    pub(super) fn accept(&mut self) {
         while crate::os::sock::knock(raw(&self.l)) {
             let s = match self.l.accept() { Ok(x) => x.0, Err(_) => break };
             // a page load is answered at once and does not take the window away
@@ -129,6 +129,22 @@ impl Serve {
             for _ in 0..200 { if !n.flow() { break; } if !n.up && !n.hello() { break; } if n.up || n.out.is_empty() && n.inp.is_empty() && { std::thread::sleep(std::time::Duration::from_millis(1)); false } { break; } }
             if n.up { self.c = Some(n); }
         }
+    }
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    pub(super) fn viewer(&self) -> Option<SocketAddr> { self.c.as_ref()?.s.peer_addr().ok() }
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    pub(super) fn clean(&self) -> bool { self.c.as_ref().is_some_and(|c| c.inp.is_empty() && c.out.is_empty() && c.gift.is_none()) }
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    pub(super) fn returned(&mut self, state: &str) {
+        if let Some(c) = &mut self.c {
+            if state == "drop" { self.c = None; return; }
+            // The worker already consumed the handshake and any early input.
+            c.inp.clear(); c.out.clear(); c.sound = state == "sound";
+        }
+    }
+    /// Input in, pixels out.
+    pub fn pump(&mut self, m: &mut Machine) {
+        self.accept();
         let c = match &mut self.c { Some(c) => c, None => return };
         if std::mem::take(&mut c.new) { c.send(1, format!("fps {}", m.vm.ext.fw.pulse.rate).as_bytes()); m.expose(IRect::new(0, 0, i32::MAX >> 1, i32::MAX >> 1)); }
         let mut ok = c.flow();

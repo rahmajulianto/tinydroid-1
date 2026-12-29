@@ -29,6 +29,8 @@ mod os;
 mod os;
 mod roam;
 mod serve;
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+mod warm;
 mod web;
 mod card;
 mod vault; mod tally;
@@ -166,14 +168,18 @@ fn linked(o: &mut Opt) -> bool {
 fn become_(open: &str, script: &str, age: f64, keep: Option<String>, m: &mut Machine, adb: &mut Option<adb::Adb>, talk: &mut Option<console::Talk>) -> ! {
     tinydroid_core::hands::halt();
     if let Some(t) = talk { t.leave(); }
+    let mut v = restart(open, script, age, keep);
+    if let Some(a) = adb { a.finish(m); v.push("--adb-fds".into()); v.push(a.keep()); }
+    leave(m);
+    os::again(&v)
+}
+fn restart(open: &str, script: &str, age: f64, keep: Option<String>) -> Vec<String> {
     let mut v: Vec<String> = ["--open", open, "--script", script, "--age"].iter().map(|x| x.to_string()).collect();
     v.push(age.to_string());
     let mut a = std::env::args().skip(1);
     while let Some(x) = a.next() { if ["--open", "--script", "--age", "--fds", "--adb-fds"].contains(&x.as_str()) { a.next(); } else if x == "--link" { break; } else { v.push(x); } }
     if let Some(k) = keep { v.push("--fds".into()); v.push(k); }
-    if let Some(a) = adb { a.finish(m); v.push("--adb-fds".into()); v.push(a.keep()); }
-    leave(m);
-    os::again(&v)
+    v
 }
 /// What the next process shows as soon as it has a picture, and for how many ms
 const SAY: &str = "TINYDROID_SAY";
@@ -473,6 +479,8 @@ fn run(mut o: Opt, raw: Vec<String>) -> Result<(), String> {
     let mut m = Machine::new(host, Box::new(fs), &b, &o.cfg)?;
     if !o.nopack { cold::start(m.vm.heap.base); }
     m.vm.trace = o.trace;
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    let worker = if let Some(w) = &page { warm::start(&o, &mut guest, &mut w.borrow_mut(), t0)? } else { None };
     stress(&mut m, &o.data);
     // adb: connections go through the change to another app
     let kept = o.afds.as_deref().and_then(|k| adb::Adb::resume(k, &mut m));
@@ -519,8 +527,15 @@ fn run(mut o: Opt, raw: Vec<String>) -> Result<(), String> {
     };
     if let Some(w) = page {
         // interactive: the screen is a page on this computer
-        let mut next = std::time::Instant::now();
         let mut talk = if o.console { console::Talk::new(&mut m, 0) } else { None };
+        macro_rules! switch {
+            ($to:expr) => {{
+                #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+                if let Some(pipe) = &worker { warm::finish(pipe, $to, &w.borrow(), &mut m); }
+                become_($to, "", t0.elapsed().as_secs_f64(), w.borrow().keep(), &mut m, &mut adb, &mut talk)
+            }};
+        }
+        let mut next = std::time::Instant::now();
         loop {
             let d = m.step(8_000_000);
             link::turn(&mut m, &o.data);
@@ -529,12 +544,12 @@ fn run(mut o: Opt, raw: Vec<String>) -> Result<(), String> {
                 #[cfg(target_os = "android")]
                 if matches!(&e, Event::Other(s) if s == "pick") { w.borrow_mut().tell("pick"); continue; }
                 let to = match e { Event::Home => String::new(), Event::Open(x) => x, Event::Keyboard(b) => { w.borrow_mut().tell(&format!("keyboard {}", b as i32)); continue; } Event::Crash(s) => { eprintln!("crash: {s}"); fell(&mut m, Some((&guest, &s))); continue; } Event::Drawn(_) => { fell(&mut m, None); continue; } Event::Other(s) if s.starts_with("fps ") || s.starts_with("typing ") || s.starts_with("caret ") || s.starts_with("url http") || s.starts_with("language ") => { w.borrow_mut().tell(&s); continue; } Event::Other(s) if s.starts_with("reveal ") => { if let Some(p) = outside(&o.data, &o.share, &s[7..]) { println!("{p}"); } continue; } Event::Other(s) if s == "pick" => { let t = tr!("Put the .apk file into {0}/data/app", o.data); tinydroid_core::fw::sysui::toast(&mut m.vm, &t, 5000); continue; } _ => continue };
-                become_(&to, "", t0.elapsed().as_secs_f64(), w.borrow().keep(), &mut m, &mut adb, &mut talk);
+                switch!(&to);
             }
-            if m.vm.exit_code.is_some() { become_("", "", t0.elapsed().as_secs_f64(), w.borrow().keep(), &mut m, &mut adb, &mut talk); }
+            if m.vm.exit_code.is_some() { switch!(""); }
             w.borrow_mut().pump(&mut m);
             let to = w.borrow_mut().open.take();
-            if let Some(a) = to { become_(&a, "", t0.elapsed().as_secs_f64(), w.borrow().keep(), &mut m, &mut adb, &mut talk); }
+            if let Some(a) = to { switch!(&a); }
             { let mut s = sound.borrow_mut(); s.on = w.borrow().listening(); if s.pcm.len() >= 960 || !s.on { if s.on { w.borrow_mut().hear(&s.pcm); } s.pcm.clear(); } }
             let now = std::time::Instant::now();
             if now >= next { next = now + std::time::Duration::from_secs(1); let s = os::usage(); let web = tinydroid_core::fw::web::memory(&mut m.vm); w.borrow_mut().tell(&format!("mem {}{}", tr!("{0} MB RAM, {1} MB of it can't be released", (s.0 + 512) >> 10, (s.2 + 512) >> 10), if web == 0 { String::new() } else { format!("; {}", tr!("browser for web pages: {0} MB", (web + 512) >> 10)) })); }

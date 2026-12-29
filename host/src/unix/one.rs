@@ -77,8 +77,12 @@ pub fn claim() -> Claim {
 const HOW: &str = "In a container it needs the one of the computer: docker run -v /dev/full:/dev/full ...";
 /// This process is about to replace itself, and keeps them.
 pub fn keep() { for s in HELD.lock().unwrap().iter() { if which(&at(*s)).is_some() { super::inherit(*s); } } }
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+pub(crate) static OWNER: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
 /// Is it still there, or here again? It can go away by mistake once, not twice.
 pub fn look() -> bool {
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    if let Some(&pid) = OWNER.get() { return unsafe { libc::getppid() } == pid && whose() == Some(pid); }
     static LOST: AtomicBool = AtomicBool::new(false);
     let here = which(NODE);
     let mine: Vec<i32> = HELD.lock().unwrap().iter().copied().filter(|s| which(&at(*s)).is_some()).collect();
