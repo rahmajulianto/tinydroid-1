@@ -286,6 +286,17 @@ public abstract class Accounts extends IAccountManager.Stub {
     public void getAuthTokenLabel(IAccountManagerResponse r, String type, String kind) { new Talk(r, type, false, (s, k) -> s.getAuthTokenLabel(k, kind), null); }
     public void addAccount(IAccountManagerResponse r, String type, String kind, String[] want, boolean page, Bundle o) throws RemoteException {
         if (type == null) throw new IllegalArgumentException("accountType is null");
+        // The two read-only Nik packages run in separate VMs. Only pass a fresh Settings request,
+        // never caller extras, credentials or an authenticator Binder across the switch.
+        if ("com.google".equals(type) && "com.android.vending".equals(me()) && "/system/app/Phonesky".equals(Boot.file)) {
+            Apps.App gms = Apps.find("com.google.android.gms");
+            if (gms != null && "/system/app/PrebuiltGmsCore.apk".equals(gms.file)) {
+                Bundle result = new Bundle();
+                result.putParcelable(AccountManager.KEY_INTENT, new Intent(android.provider.Settings.ACTION_ADD_ACCOUNT).setPackage(gms.pkg));
+                r.onResult(result);
+                return;
+            }
+        }
         new Talk(r, type, page, (s, k) -> s.addAccount(k, type, kind, want, caller(o)), null);
     }
     public void addAccountAsUser(IAccountManagerResponse r, String type, String kind, String[] want, boolean page, Bundle o, int user) throws RemoteException { addAccount(r, type, kind, want, page, o); }

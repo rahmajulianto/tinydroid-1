@@ -9,10 +9,10 @@ use crate::vm::{NRes, Nats, Thread, Trap, Vm, Wait};
 use std::collections::HashSet;
 
 /// What is there once in a process: only one of them runs Java code at a time, and finds here what belongs to it.
-const OWN: [(&str, &str); 8] = [
+const OWN: [(&str, &str); 9] = [
     ("Landroid/os/Looper;", "sMainLooper"), ("Landroid/app/ActivityThread;", "sCurrentActivityThread"), ("Landroid/app/ActivityThread;", "sMainThreadHandler"),
     ("Landroid/os/Handler;", "MAIN_THREAD_HANDLER"), ("Landroid/os/AsyncTask;", "sHandler"), ("Landroid/view/Choreographer;", "mMainInstance"), ("Ljava/lang/Thread;", "defaultUncaughtExceptionHandler"),
-    ("Ljava/lang/Runtime;", "currentRuntime"),
+    ("Ljava/lang/Runtime;", "currentRuntime"), ("Landroid/app/AppOpsManager;", "sOnOpNotedCallback"),
 ];
 /// `pid`: the number of its process, which is that of its main thread; `kept`: what `OWN` holds while others go on; `space`: where the linker has its libraries (a64/jni.rs); `keys` and `vars`: the keys of its threads and its variables (a64/own.rs);
 /// `loader`: that of its classes. What is given back when it is over: `refs`, global references of its native code, and `asked`, memory as `proc::left` wants to know it
