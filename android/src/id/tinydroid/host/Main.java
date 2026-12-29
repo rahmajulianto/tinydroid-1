@@ -76,6 +76,7 @@ public class Main extends Activity {
     private void run(DisplayMetrics m) throws Exception {
         File image = image(), data = new File(getFilesDir(), "storage");
         data.mkdirs();
+        seed();
         int port;
         try (ServerSocket s = new ServerSocket(0)) { port = s.getLocalPort(); }
         byte[] r = new byte[16];
@@ -121,6 +122,27 @@ public class Main extends Activity {
             if (web != null) { setContentView(text); web.destroy(); web = null; }
             text.setText(s);
         });
+    }
+
+    // First install only. The guest installer checks package conflicts and signatures.
+    private void seed() throws IOException {
+        File apps = new File(getFilesDir().getCanonicalFile(), "storage/data/app");
+        for (String name : getAssets().list("guest")) {
+            File done = new File(getFilesDir(), name + ".done");
+            if (done.exists()) continue;
+            if (!apps.getCanonicalFile().equals(apps)) throw new IOException("Invalid guest app directory");
+            if (!apps.mkdirs() && !apps.isDirectory()) throw new IOException("Missing guest app directory");
+            File dest = new File(apps, name);
+            if (!dest.exists()) {
+                File tmp = File.createTempFile("guest", ".part", getFilesDir());
+                try (java.io.InputStream in = getAssets().open("guest/" + name); OutputStream out = new FileOutputStream(tmp)) {
+                    byte[] buf = new byte[65536];
+                    for (int n; (n = in.read(buf)) > 0;) out.write(buf, 0, n);
+                } catch (IOException e) { tmp.delete(); throw e; }
+                try { Files.move(tmp.toPath(), dest.toPath()); } finally { tmp.delete(); }
+            }
+            done.createNewFile();
+        }
     }
 
     /** The system image, unpacked once for each version of this app. */

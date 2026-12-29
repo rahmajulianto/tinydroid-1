@@ -18,8 +18,8 @@ public final class Boot {
     /** The APK that runs, and what it was asked to do. */
     static String file, intent = "";
 
-    /** @param arg path of the APK to run and maybe an intent for it, or "" for the home screen */
-    public static void main(String arg) throws Throwable {
+    // Shared by the Android snapshot. No app, user files or package identity here.
+    static void prepare() {
         android.os.Environment.initForCurrentUser();
         dalvik.system.RuntimeHooks.setTimeZoneIdSupplier(() -> android.os.SystemProperties.get("persist.sys.timezone"));
         ActivityThread.initializeMainlineModules();
@@ -49,6 +49,11 @@ public final class Boot {
                 Sys.host("crash " + c + (c.getStackTrace().length > 0 ? " at " + c.getStackTrace()[0] : ""));
             } catch (Throwable x) { Sys.host("crash " + e.getClass().getName()); } finally { Runtime.getRuntime().halt(10); }
         });
+    }
+
+    /** @param arg path of the APK to run and maybe an intent for it, or "" for the home screen */
+    public static void main(String arg) throws Throwable {
+        if (looper == null) prepare();
         // (the name of a file may have spaces)
         int sp = arg.indexOf(" intent:");
         if (sp > 0) { intent = arg.substring(sp + 1); arg = arg.substring(0, sp); }

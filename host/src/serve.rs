@@ -25,11 +25,11 @@ pub struct Serve { l: TcpListener, c: Option<Client>, pub data: String, pub open
 /// A file on its way in: what is there so far, where it goes, and how many bytes are missing
 struct Gift { f: std::fs::File, part: String, dir: String, name: String, left: u64 }
 /// `busy`: so many parts of the picture are on their way to the window; `new`: it has not got any yet
-struct Client { gift: Option<Gift>, s: TcpStream, up: bool, sound: bool, inp: Vec<u8>, out: Vec<u8>, busy: u32, new: bool }
+struct Client { gift: Option<Gift>, s: TcpStream, up: bool, sound: bool, inp: Vec<u8>, out: Vec<u8>, busy: u32, new: bool, pixels: Vec<u8>, row: Vec<u32> }
 fn sha1(d: &[u8]) -> Vec<u8> { let mut h = tinydroid_core::crypto::Hash::new(tinydroid_core::crypto::SHA1); h.update(d); h.finish() }
 fn b64(d: &[u8]) -> String { let a = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"; d.chunks(3).map(|c| { let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32; (0..4).map(|i| if i <= c.len() { a[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' }).collect::<String>() }).collect() }
 impl Client {
-    fn new(s: TcpStream, up: bool) -> Client { let _ = s.set_nonblocking(true); let _ = s.set_nodelay(true); Client { gift: None, s, up, sound: false, inp: vec![], out: vec![], busy: 0, new: true } }
+    fn new(s: TcpStream, up: bool) -> Client { let _ = s.set_nonblocking(true); let _ = s.set_nodelay(true); Client { gift: None, s, up, sound: false, inp: vec![], out: vec![], busy: 0, new: true, pixels: vec![], row: vec![] } }
     fn send(&mut self, op: u8, d: &[u8]) { self.piece(op, d, true) }
     /// A message can come in pieces: the first one says what it is, the others are 0.
     fn piece(&mut self, op: u8, d: &[u8], last: bool) {
@@ -173,9 +173,11 @@ impl Serve {
         let c = match &mut self.c { Some(c) => c, None => return };
         let w = part.w() as usize;
         let short = stride < w * 4;
-        let mut o: Vec<u8> = Vec::with_capacity(64 << 10);
+        let mut o = std::mem::take(&mut c.pixels);
+        o.clear();
         if part.t == all.t { for v in [screen.0, screen.1, all.l, all.t, all.w(), all.h()] { o.extend((v as u16).to_le_bytes()); } }
-        let mut row = vec![0u32; w];
+        let row = &mut c.row;
+        row.resize(w, 0);
         for l in px.chunks_exact(stride) {
             for (x, v) in row.iter_mut().enumerate() { *v = if short { tinydroid_core::gfx::paint::from565(l[x * 2] as u32 | (l[x * 2 + 1] as u32) << 8) } else { u32::from_le_bytes(l[x * 4..x * 4 + 4].try_into().unwrap()) | 0xff00_0000 }; }
             let mut i = 0;
@@ -184,15 +186,17 @@ impl Serve {
                 let k = run(i);
                 if k >= 3 { o.extend((k as u32).to_le_bytes()); o.extend(row[i].to_le_bytes()); i += k; continue; }
                 let a = i;
+                i += k;
                 while i < row.len() && i - a < 0xffff { let k = run(i); if k >= 3 { break; } i += k; }
                 o.extend((0x8000_0000 | (i - a) as u32).to_le_bytes());
                 for v in &row[a..i] { o.extend(v.to_le_bytes()); }
             }
         }
         c.piece(if part.t == all.t { 2 } else { 0 }, &o, part.b == all.b);
+        if o.capacity() <= 512 << 10 { c.pixels = o; }
         if part.b == all.b { c.busy += 1; }
         // what the system does not take at once would have to stay here: rather wait a moment
         for _ in 0..50 { if !c.flow() || c.out.len() < 128 << 10 { break; } crate::os::sock::wait(&[(raw(&c.s), true)], 4_000_000); }
-        if c.out.is_empty() { c.out = vec![]; }
+        if c.out.is_empty() && c.out.capacity() > 512 << 10 { c.out = vec![]; }
     }
 }

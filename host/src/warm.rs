@@ -10,9 +10,16 @@ fn settings(data: &str) -> [String; 2] {
     ["/data/system/prefs", tinydroid_core::fw::os::KEPT].map(|p| disk::text(format!("{data}{p}")).unwrap_or_default())
 }
 
-pub(super) fn start(o: &Opt, guest: &mut String, page: &mut Serve, clock: Instant) -> Result<Option<Worker>, String> {
+pub(super) fn start(o: &Opt, guest: &mut String, view: &std::cell::RefCell<Serve>, clock: Instant, m: &mut Machine) -> Result<Option<Worker>, String> {
     if o.adb.is_some() || o.afds.is_some() || o.console || !o.apps.is_empty() || !o.apk.is_empty()
         || !env::args().any(|a| a == "--no-stats") || env::var_os("TINYDROID_KEY").is_none() { return Ok(None); }
+    // Older images have only main. Preload framework resources, never an app's classes.
+    let boot = m.vm.boot("Ltinydroid/Boot;");
+    if m.vm.try_method(boot, "prepare", "()V").is_some() {
+        m.vm.call_static("Ltinydroid/Boot;", "prepare", "()V", &[])?;
+        m.vm.call_static("Landroid/content/res/Resources;", "getSystem", "()Landroid/content/res/Resources;", &[])?;
+    }
+    let mut page = view.borrow_mut();
     let base = settings(&o.data);
     let owner = std::process::id() as i32;
     let mut launches = 0;

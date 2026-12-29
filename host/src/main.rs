@@ -480,7 +480,7 @@ fn run(mut o: Opt, raw: Vec<String>) -> Result<(), String> {
     if !o.nopack { cold::start(m.vm.heap.base); }
     m.vm.trace = o.trace;
     #[cfg(all(target_os = "android", target_arch = "aarch64"))]
-    let worker = if let Some(w) = &page { warm::start(&o, &mut guest, &mut w.borrow_mut(), t0)? } else { None };
+    let worker = if let Some(w) = &page { warm::start(&o, &mut guest, w, t0, &mut m)? } else { None };
     stress(&mut m, &o.data);
     // adb: connections go through the change to another app
     let kept = o.afds.as_deref().and_then(|k| adb::Adb::resume(k, &mut m));
