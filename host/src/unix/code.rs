@@ -12,9 +12,17 @@ extern "C" {
     fn sigaction(sig: c_int, new: *const Act, old: *mut Act) -> c_int;
     fn close(fd: c_int) -> c_int;
 }
+#[cfg(not(target_os = "android"))]
+const SET: usize = 16;
+#[cfg(target_os = "android")]
+const SET: usize = 1;
+#[cfg(not(target_os = "android"))]
 #[repr(C)]
-struct Act { f: usize, mask: [u64; 16], flags: c_int, restorer: usize }
-const NONE: Act = Act { f: 0, mask: [0; 16], flags: 0, restorer: 0 };
+struct Act { f: usize, mask: [u64; SET], flags: c_int, restorer: usize }
+#[cfg(target_os = "android")]
+#[repr(C)]
+struct Act { flags: c_int, f: usize, mask: [u64; SET], restorer: usize }
+const NONE: Act = Act { f: 0, mask: [0; SET], flags: 0, restorer: 0 };
 
 static mut FD: c_int = -1;
 static mut RW: usize = 0;
@@ -50,7 +58,7 @@ pub fn provide(len: usize, less: bool, near: usize) -> Result<(), &'static str> 
     Ok(())
 }
 /// Hear about a signal: 7 for memory that a file does not have, 8 for arithmetic, 11 for tests
-pub fn catch(sig: c_int) { unsafe { let a = Act { f: signal as *const () as usize, mask: [0; 16], flags: 4 | 0x4000_0000, restorer: 0 }; sigaction(sig, &a, std::ptr::null_mut()); } }
+pub fn catch(sig: c_int) { unsafe { let a = Act { f: signal as *const () as usize, mask: [0; SET], flags: 4 | 0x4000_0000, restorer: 0 }; sigaction(sig, &a, std::ptr::null_mut()); } }
 extern "C" fn signal(sig: c_int, info: *const u8, ctx: *mut c_void) {
     unsafe {
         let a = *(info.add(16) as *const usize);

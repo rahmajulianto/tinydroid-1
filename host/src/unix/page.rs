@@ -106,6 +106,10 @@ pub fn missing(_a: usize, _n: usize) -> bool { false }
 pub fn heap_end() -> usize { unsafe { sbrk(0) as usize } }
 /// Where the program's heap starts, if everything that cold.rs needs is there.
 pub fn prepare() -> Option<usize> {
+    // ponytail: the heap of Android's C library is no single piece that `sbrk` moves, so memory is not packed there; it needs an allocator of our own in a known place (as win/heap.rs is)
+    #[cfg(target_os = "android")]
+    return None;
+    #[cfg(not(target_os = "android"))]
     unsafe {
         let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
         let lo = maps.lines().find(|l| l.ends_with("[heap]")).and_then(|l| usize::from_str_radix(l.split('-').next()?, 16).ok())?;
@@ -166,17 +170,33 @@ pub fn catch() {
         s.sa_flags = libc::SA_SIGINFO | libc::SA_NODEFER;
         #[allow(static_mut_refs)]
         libc::sigaction(libc::SIGSEGV, &s, OLD.as_mut_ptr());
+        // (memory that a file does not have; with translated code code.rs does that)
+        #[cfg(target_arch = "aarch64")]
+        libc::sigaction(libc::SIGBUS, &s, std::ptr::null_mut());
     }
+}
+/// See `trap::fault`
+#[cfg(target_arch = "aarch64")]
+unsafe fn resume(ctx: *mut c_void, a: usize) -> bool {
+    use tinydroid_core::a64::trap;
+    let m = &mut (*(ctx as *mut libc::ucontext_t)).uc_mcontext;
+    let mut r = trap::Regs { sp: m.sp as u64, ip: m.pc as u64, x0: m.regs[0] as u64, x18: m.regs[18] as u64 };
+    if !trap::fault(&mut r, a as u64) { return false; }
+    (m.sp, m.pc, m.regs[0], m.regs[18]) = (r.sp as _, r.ip as _, r.x0 as _, r.x18 as _);
+    true
 }
 /// The last words: the address nobody could help with, the place in the program, and who called whom. Without asking for memory.
 #[cold]
 unsafe fn fell(a: usize, ctx: *mut libc::c_void) {
     static ONCE: AtomicBool = AtomicBool::new(false);
     if ONCE.swap(true, Ordering::Relaxed) { return; }
+    #[cfg(not(target_os = "android"))]
     extern "C" { fn backtrace(b: *mut *mut c_void, n: c_int) -> c_int; fn backtrace_symbols_fd(b: *const *mut c_void, n: c_int, f: c_int); }
     #[cfg(target_arch = "x86_64")]
     let ip = (*(ctx as *const libc::ucontext_t)).uc_mcontext.gregs[libc::REG_RIP as usize] as usize;
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    let ip = (*(ctx as *const libc::ucontext_t)).uc_mcontext.pc as usize;
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let ip = { let _ = ctx; 0usize };
     let mut l = [0u8; 80];
     let mut n = 0;
@@ -186,11 +206,11 @@ unsafe fn fell(a: usize, ctx: *mut libc::c_void) {
     hex(", thread ", me() as usize);
     l[n] = b'\n';
     raw(libc::SYS_write, 2, l.as_ptr() as usize, n + 1, 0);
-    let mut b = [std::ptr::null_mut(); 40];
-    let n = backtrace(b.as_mut_ptr(), 40);
-    backtrace_symbols_fd(b.as_ptr(), n, 2);
+    // (Android writes a report of its own)
+    #[cfg(not(target_os = "android"))]
+    { let mut b = [std::ptr::null_mut(); 40]; let n = backtrace(b.as_mut_ptr(), 40); backtrace_symbols_fd(b.as_ptr(), n, 2); }
 }
-extern "C" fn segv(_: i32, i: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
+extern "C" fn segv(_sig: i32, i: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
     unsafe {
         let a = (*i).si_addr() as usize;
         #[cfg(all(feature = "trace", target_arch = "x86_64"))]
@@ -202,8 +222,12 @@ extern "C" fn segv(_: i32, i: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
         // code of an app that touched what is not there
         #[cfg(target_arch = "x86_64")]
         if super::code::resume(_ctx, a) { return; }
+        #[cfg(target_arch = "aarch64")]
+        if resume(_ctx, a) { return; }
         // not ours: whoever was asked before gets the next try. Whoever has to find out why wants to know where it was
         fell(a, _ctx);
+        #[cfg(target_arch = "aarch64")]
+        if _sig == libc::SIGBUS { libc::signal(_sig, libc::SIG_DFL); return; }
         #[allow(static_mut_refs)]
         libc::sigaction(libc::SIGSEGV, OLD.as_ptr(), std::ptr::null_mut());
     }
@@ -211,7 +235,7 @@ extern "C" fn segv(_: i32, i: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
 
 // ---- C functions that hand memory to the kernel ----
 use libc::{c_int, c_void, iovec, off_t, size_t, sockaddr, socklen_t, ssize_t};
-fn ret(r: isize) -> isize { if r < 0 && r > -4096 { unsafe { *libc::__errno_location() = -r as i32; } -1 } else { r } }
+fn ret(r: isize) -> isize { if r < 0 && r > -4096 { unsafe { *super::c::__errno_location() = -r as i32; } -1 } else { r } }
 unsafe fn raw6(n: libc::c_long, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> isize { libc::syscall(n, a, b, c, d, e, f) as isize }
 #[no_mangle] unsafe extern "C" fn read(f: c_int, b: *mut c_void, n: size_t) -> ssize_t { touch(b as usize, n); ret(raw(libc::SYS_read, f as usize, b as usize, n, 0)) }
 /// Something that the kernel reads. What is big goes in parts: not all of it has to be there at the same time.

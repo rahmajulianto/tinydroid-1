@@ -55,12 +55,14 @@ impl Client {
         let host = get("Host");
         // only pages of this very server may look at the screen
         let local = matches!(host.rsplit_once(':').map_or(host.as_str(), |x| x.0), "localhost" | "127.0.0.1" | "[::1]");
-        if local && q.starts_with("GET /ws ") && get("Origin") == format!("http://{host}") {
+        // where other programs are not to be trusted either (a phone), whoever starts this one shares a secret with the page: http://localhost:PORT/?SECRET
+        let key = std::env::var("TINYDROID_KEY").map_or(String::new(), |k| format!("?{k}"));
+        if local && q.starts_with(&format!("GET /ws{key} ")) && get("Origin") == format!("http://{host}") {
             let k = b64(&sha1(format!("{}258EAFA5-E914-47DA-95CA-C5AB0DC85B11", get("Sec-WebSocket-Key")).as_bytes()));
             self.out.extend(format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {k}\r\n\r\n").bytes());
             self.up = true;
         } else {
-            let (st, b) = if local && q.starts_with("GET / ") { ("200 OK", lang::page(include_str!("serve.html"))) } else { ("404 Not Found", String::new()) };
+            let (st, b) = if local && q.starts_with(&format!("GET /{key} ")) { ("200 OK", lang::page(include_str!("serve.html"))) } else { ("404 Not Found", String::new()) };
             self.out.extend(format!("HTTP/1.1 {st}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\r\n{b}", b.len()).bytes());
         }
         true

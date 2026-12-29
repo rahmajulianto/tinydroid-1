@@ -23,7 +23,7 @@ fi
 L=${SYS:-$(dirname "$0")/../image}/system/lib64
 if [ -d $D/jni ] && which clang ld.lld > /dev/null && [ -f $L/libc.so ]; then
     mkdir -p $T/n/lib/arm64-v8a
-    for c in $D/jni/*.c; do n=$(sed -n "1s/^\/\/ needs: //p" $c); x=; case "$n" in *\ program) n=${n% program} x="-pie -Wl,-e,_start,--dynamic-linker=/system/bin/linker64";; esac; clang --target=aarch64-linux-android30 -O2 -fPIC ${x:--shared} -nostdlib -fuse-ld=lld ${n:+-Wl,--unresolved-symbols=ignore-all} -Wl,-soname,lib$(basename $c .c).so -o $T/n/lib/arm64-v8a/lib$(basename $c .c).so $c $L/${n:-libc.so}; done
+    for c in $D/jni/*.c; do n=$(sed -n "1s/^\/\/ needs: //p" $c); x=; case "$n" in *\ program) n=${n% program} x="-pie -Wl,-e,_start,--dynamic-linker=/system/bin/linker64";; esac; clang --target=aarch64-linux-android30 -mno-outline-atomics -O2 -fPIC ${x:--shared} -nostdlib -fuse-ld=lld ${n:+-Wl,--unresolved-symbols=ignore-all} -Wl,-soname,lib$(basename $c .c).so -o $T/n/lib/arm64-v8a/lib$(basename $c .c).so $c $L/${n:-libc.so}; done
     (cd $T/n && zip -q0 $T/a.apk lib/arm64-v8a/*.so)
 fi
 # and what is built already

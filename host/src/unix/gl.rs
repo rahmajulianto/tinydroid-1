@@ -10,9 +10,10 @@ pub struct Egl { f: Lib, gl: *mut c_void, dpy: P, cfg: P, surf: P, es: bool, pbu
 /// `big`: the big OpenGL instead of OpenGL ES, to try out how it goes on Windows without the latter
 pub fn open(big: bool) -> Result<Box<dyn Driver>, String> {
     unsafe {
-        let e = dlopen(c"libEGL.so.1".as_ptr(), 2 | 256);
-        let gl = dlopen(if big { c"libGL.so.1".as_ptr() } else { c"libGLESv2.so.2".as_ptr() }, 2 | 256);
-        if e.is_null() || gl.is_null() { return Err("no libEGL.so.1 and libGLESv2.so.2 here".into()); }
+        let names = if cfg!(target_os = "android") { (c"libEGL.so", c"libGLESv2.so") } else { (c"libEGL.so.1", c"libGLESv2.so.2") };
+        let e = dlopen(names.0.as_ptr(), 2 | 256);
+        let gl = dlopen(if big { c"libGL.so.1".as_ptr() } else { names.1.as_ptr() }, 2 | 256);
+        if e.is_null() || gl.is_null() { return Err(format!("no {} and {} here", names.0.to_string_lossy(), names.1.to_string_lossy())); }
         macro_rules! f { ($n:literal) => { { let p = dlsym(e, $n.as_ptr()); if p.is_null() { return Err(format!("libEGL has no {:?}", $n)); } std::mem::transmute(p) } } }
         let lib = Lib { get: f!(c"eglGetProcAddress"), make: f!(c"eglCreateContext"), kill: f!(c"eglDestroyContext"), cur: f!(c"eglMakeCurrent") };
         let display: unsafe extern "C" fn(P) -> P = f!(c"eglGetDisplay");

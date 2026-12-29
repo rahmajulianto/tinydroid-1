@@ -81,7 +81,8 @@ pub fn lookup(h: &str, done: impl FnOnce(Vec<Vec<u8>>) + Send + 'static) { let (
 pub fn answers() {}
 /// The servers that this computer asks for names
 pub fn resolvers() -> Vec<[u8; 4]> {
-    let s = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+    // (Android has no such file: the app that starts this program keeps one, and names it)
+    let s = std::fs::read_to_string(std::env::var("TINYDROID_DNS").as_deref().unwrap_or("/etc/resolv.conf")).unwrap_or_default();
     s.lines().filter_map(|l| l.trim().strip_prefix("nameserver")).filter_map(|a| a.trim().parse::<std::net::Ipv4Addr>().ok()).map(|a| a.octets()).take(3).collect()
 }
 /// The addresses of a name, or the name of an address

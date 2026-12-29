@@ -5,26 +5,36 @@
 //! until `look` has got the first one back. A container may have a node of its own: there nobody can say whether another device runs, and none starts.
 use super::sock;
 use crate::one::Claim;
+#[cfg(not(target_os = "android"))]
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::sync::atomic::*;
 use std::sync::Mutex;
 
 /// The same for ever: a version that looks elsewhere would run beside this one
+#[cfg(not(target_os = "android"))]
 const NODE: &str = "/dev/full";
+/// Android lets no app open that one, but /dev/zero, and that is one for the whole phone, too
+#[cfg(target_os = "android")]
+const NODE: &str = "/dev/zero";
+const MINOR: u32 = if cfg!(target_os = "android") { 5 } else { 7 };
 /// It stays open for as long as this process is the device. (More than once if somebody has put another one in its place)
 static HELD: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 fn last() -> i32 { std::io::Error::last_os_error().raw_os_error().unwrap_or(5) }
 /// Where the system shows an open file of this process
 fn at(s: i32) -> String { format!("/proc/self/fd/{s}") }
 /// Which node is that? None: another device, or no device
-fn which(p: &str) -> Option<(u64, u64)> { let m = std::fs::metadata(p).ok()?; (m.file_type().is_char_device() && m.rdev() == libc::makedev(1, 7)).then(|| (m.dev(), m.ino())) }
-fn open() -> i32 { unsafe { libc::open(c"/dev/full".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) } }
+fn which(p: &str) -> Option<(u64, u64)> { let m = std::fs::metadata(p).ok()?; (m.file_type().is_char_device() && m.rdev() == libc::makedev(1, MINOR) as u64).then(|| (m.dev(), m.ino())) }
+fn open() -> i32 { std::ffi::CString::new(NODE).map_or(-1, |n| unsafe { libc::open(n.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) }) }
 fn whole() -> libc::flock { libc::flock { l_type: libc::F_WRLCK as _, l_whence: libc::SEEK_SET as _, l_start: 0, l_len: 0, l_pid: 0 } }
 /// Get both locks. Whoever has them already gets them again. 0, or why not; EAGAIN: somebody else has one of them
 fn lock(s: i32) -> i32 { if unsafe { libc::flock(s, libc::LOCK_EX | libc::LOCK_NB) == 0 && libc::fcntl(s, libc::F_SETLK, &whole()) == 0 } { 0 } else { last() } }
 /// Is what lies there now the node that all of the computer sees? It has to be in the file system of the kernel, and to have its own name there: whoever may make nodes could make one for each
 /// device. None: the system does not say
+/// (On Android /dev is a tmpfs that init has filled. An app can make no nodes and mount nothing, so there `which` is enough.)
+#[cfg(target_os = "android")]
+fn common() -> Option<bool> { Some(true) }
+#[cfg(not(target_os = "android"))]
 fn common() -> Option<bool> {
     let f = std::fs::File::open("/proc/self/mountinfo").ok()?;
     // (somebody may have put another file there that says what he likes)
@@ -37,6 +47,7 @@ fn common() -> Option<bool> {
 }
 /// What does the list of mounts say to that? `by`: the number of the mount by which one gets there. Without it the longest place counts, and of several the last one, which covers the others.
 /// `d`: the file system in which the node lies.
+#[cfg(not(target_os = "android"))]
 fn listed(t: &str, by: Option<&str>, d: &str) -> Option<bool> {
     // A line: number, that of the one above, file system, which part of it is there, where, how - kind, ...
     t.lines().filter_map(|l| {
@@ -85,15 +96,26 @@ pub fn whose() -> Option<i32> {
 /// Has the device started this process, with this same program? Or has a program of an app that it has started: those may start others, too, and all of them up to the device are this
 /// same program.
 pub fn child() -> bool {
-    let file = |p: &str| std::fs::metadata(format!("/proc/{p}/exe")).map(|m| (m.dev(), m.ino())).ok();
+    let file = |p: i32| {
+        let exe = format!("/proc/{p}/exe");
+        let m = std::fs::metadata(&exe).ok()?;
+        #[cfg(target_os = "android")]
+        let m = if std::fs::read_link(&exe).ok()?.as_os_str() == "/system/bin/ndk_translation_program_runner_binfmt_misc_arm64" {
+            // binfmt_misc puts the translated executable immediately after the runner.
+            use std::os::unix::ffi::OsStrExt;
+            let args = std::fs::read(format!("/proc/{p}/cmdline")).ok()?;
+            std::fs::metadata(std::ffi::OsStr::from_bytes(args.split(|b| *b == 0).nth(1)?)).ok()?
+        } else { m };
+        Some((m.dev(), m.ino()))
+    };
     // (behind its name, in which anything may stand)
     let parent = |p: i32| std::fs::read_to_string(format!("/proc/{p}/stat")).ok()?.rsplit_once(") ")?.1.split(' ').nth(1)?.parse::<i32>().ok();
-    let Some(me) = file("self") else { return false };
-    let up: Vec<i32> = std::iter::successors(Some(std::os::unix::process::parent_id() as i32), |p| parent(*p)).take_while(|p| file(&p.to_string()) == Some(me)).collect();
+    let Some(me) = file(std::process::id() as i32) else { return false };
+    let up: Vec<i32> = std::iter::successors(Some(std::os::unix::process::parent_id() as i32), |p| parent(*p)).take_while(|p| file(*p) == Some(me)).collect();
     !up.is_empty() && whose().is_some_and(|p| up.contains(&p))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::listed;
     /// Only the node with this name in the file system of the kernel will do, by whichever way one gets there.

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="id.tinydroid.host" android:versionCode="1" android:versionName="0.1">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="30" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- extractNativeLibs: the host is a program, and Android runs programs of an app only from the folder of its libraries -->
+    <application android:label="Tinydroid" android:icon="@drawable/ic" android:theme="@style/Main" android:extractNativeLibs="true" android:allowBackup="false" android:networkSecurityConfig="@xml/net">
+        <activity android:name=".Main" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustPan"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode|locale|layoutDirection|fontScale">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

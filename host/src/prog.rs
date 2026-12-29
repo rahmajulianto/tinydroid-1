@@ -105,7 +105,8 @@ fn fetch<R: Read>((p, mut f): (End, R)) {
 }
 
 pub fn start(p: &Program) -> Result<Box<dyn Prog>, i32> {
-    let me = std::env::current_exe().map_err(|_| 2)?;
+    // (as in `os::again`: under a translator the running file is not this program)
+    let me = if cfg!(target_os = "android") { std::env::args_os().next().ok_or(2)?.into() } else { std::env::current_exe().map_err(|_| 2)? };
     sock::door();
     let mut b = vec![0; 4];
     for l in [&vec![p.path.clone(), p.cwd.clone(), p.who.clone(), p.tty.clone(), p.me.map(|x| x.to_string()).join(" "), p.open.clone()], &p.more, &p.args, &p.env, &p.names, &p.libs, &LENT.lock().unwrap()] { text(&mut b, l); }

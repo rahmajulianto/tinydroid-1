@@ -1,6 +1,8 @@
 //! What the host needs from Linux.
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_os = "android")]
+mod bionic;
 pub mod browser;
+#[cfg(target_arch = "x86_64")]
 pub mod code;
 pub mod fs;
 pub mod gl;
@@ -12,6 +14,8 @@ use std::os::fd::AsRawFd;
 
 /// The program's own code and that of the C library: what starting up has mapped goes, what is used comes back.
 pub fn init() {
+    #[cfg(target_os = "android")]
+    bionic::init();
     // apps have hundreds of files open, and many systems let a program have a thousand unless it asks for more
     unsafe { let mut l: libc::rlimit = std::mem::zeroed(); if libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) == 0 && l.rlim_cur < 32768 { l.rlim_cur = l.rlim_max.min(32768); libc::setrlimit(libc::RLIMIT_NOFILE, &l); } }
     for l in std::fs::read_to_string("/proc/self/maps").unwrap_or_default().lines() { let w: Vec<&str> = l.split_whitespace().collect(); if w.len() > 5 && w[5].starts_with('/') && !w[1].contains('w') { if let Some((a, e)) = w[0].split_once('-') { if let (Ok(a), Ok(e)) = (usize::from_str_radix(a, 16), usize::from_str_radix(e, 16)) { exact(a, e - a); if w[1].contains('x') { fs::note(a, e - a); unsafe { libc::madvise(a as *mut _, e - a, libc::MADV_DONTNEED); } } } } } }
@@ -27,10 +31,10 @@ pub fn exact(a: usize, n: usize) {
         // only for faults of this program itself: that needs no privileges
         let f = unsafe { libc::syscall(libc::SYS_userfaultfd, libc::O_CLOEXEC | 1) } as i32;
         let mut api = [0xaau64, 1 << 15, 0];
-        FD.store(if f >= 0 && unsafe { libc::ioctl(f, 0xc018_aa3f, api.as_mut_ptr()) } == 0 { f } else { -2 }, Ordering::Relaxed);
+        FD.store(if f >= 0 && unsafe { libc::ioctl(f, 0xc018_aa3fu32 as _, api.as_mut_ptr()) } == 0 { f } else { -2 }, Ordering::Relaxed);
     }
     let f = FD.load(Ordering::Relaxed);
-    if f >= 0 { let mut r = [a as u64, ((n + 4095) & !4095) as u64, 2, 0]; unsafe { libc::ioctl(f, 0xc020_aa00, r.as_mut_ptr()); } }
+    if f >= 0 { let mut r = [a as u64, ((n + 4095) & !4095) as u64, 2, 0]; unsafe { libc::ioctl(f, 0xc020_aa00u32 as _, r.as_mut_ptr()); } }
 }
 pub fn random(b: &mut [u8]) { use std::io::Read; std::fs::File::open("/dev/urandom").unwrap().read_exact(b).unwrap(); }
 /// There is nothing here that seals something for a user: his files are his.
@@ -49,7 +53,16 @@ pub fn java_code() -> Result<tinydroid_core::dj::Space, &'static str> { page::ca
 /// What the system says about the memory, for the log: nothing that is not known here
 pub fn parts() -> String { String::new() }
 /// KiB in memory, and what of it is pages of files
-pub fn resident() -> (u64, u64) { let s = std::fs::read_to_string("/proc/self/statm").unwrap_or_default(); let mut w = s.split(' ').skip(1).map(|v| v.parse::<u64>().unwrap_or(0) * 4); let (r, f) = (w.next().unwrap_or(0), w.next().unwrap_or(0)); (r, f.saturating_sub((tinydroid_core::a64::jit::held() + tinydroid_core::dj::held()) as u64 >> 10)) }
+pub fn resident() -> (u64, u64) { let s = std::fs::read_to_string("/proc/self/statm").unwrap_or_default(); let mut w = s.split(' ').skip(1).map(|v| v.parse::<u64>().unwrap_or(0) * 4); let (r, f) = (w.next().unwrap_or(0), w.next().unwrap_or(0)); (r, f.saturating_sub(code_held() as u64 >> 10)) }
+#[cfg(target_arch = "x86_64")]
+fn code_held() -> usize { tinydroid_core::a64::jit::held() + tinydroid_core::dj::held() }
+#[cfg(not(target_arch = "x86_64"))]
+fn code_held() -> usize { 0 }
+/// What the C library of Android calls by another name or leaves out
+#[cfg(target_os = "android")]
+use bionic as c;
+#[cfg(not(target_os = "android"))]
+use libc as c;
 /// What the process has for itself, and pages of files; in KiB
 pub fn shown() -> (u64, u64) { let (r, f) = resident(); (r.saturating_sub(f), f) }
 /// The most that was resident at any time, in KiB
@@ -115,7 +128,10 @@ pub fn map(p: &str) -> Result<&'static [u8], String> {
     }
 }
 /// Start this program again in the same process, with other arguments.
-pub fn again(args: &[String]) -> ! { use std::os::unix::process::CommandExt; one::keep(); let e = std::process::Command::new("/proc/self/exe").args(args).exec(); panic!("exec: {e}") }
+pub fn again(args: &[String]) -> ! { use std::os::unix::process::CommandExt; one::keep();
+    // (Android on another processor runs this through a translator, and then /proc/self/exe is that one; the app that starts this program names it in full)
+    let me = if cfg!(target_os = "android") { std::env::args_os().next().unwrap_or_default() } else { "/proc/self/exe".into() };
+    let e = std::process::Command::new(me).args(args).exec(); panic!("exec: {e}") }
 /// A game runs: this process may take more of the computer than others. Not without asking somebody here.
 pub fn game(_on: bool) {}
 pub fn crowd() { sock::crowd(); }

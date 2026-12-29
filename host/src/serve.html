@@ -6,9 +6,11 @@
 canvas{display:block;height:min(calc(100vh - 150px),960px);object-fit:contain;border-radius:28px;touch-action:none;outline:0;background:#0b2a6f}
 canvas.lie{height:auto;width:min(calc(100vw - 48px),calc((100vh - 150px) * var(--a)),1280px)}canvas:fullscreen{width:100vw;height:100vh;border-radius:0;background:#000}
 #k{display:grid;grid-template-columns:repeat(5,1fr)}#k button{height:46px;border:0;border-radius:12px;background:none;color:#dbe7ff;font:inherit;cursor:pointer}#k button:hover{background:#182443}
-#s select{margin-left:12px;padding:4px 8px;border:1px solid #3a5aa8;border-radius:8px;background:#12337d;color:#fff;font:inherit}#t{position:fixed;width:240px;padding:0;border:0;font-size:16px;opacity:0;pointer-events:none}#s{color:#cfe0fb}
+#s select{margin-left:12px;padding:4px 8px;border:1px solid #3a5aa8;border-radius:8px;background:#12337d;color:#fff;font:inherit}#t{position:fixed;width:240px;padding:0;border:0;font-size:16px;opacity:0;pointer-events:none}#s{color:#cfe0fb}#in{display:none}
+/* a phone: all of its screen, and a button in place of dropping files */
+@media (pointer:coarse),(max-width:500px){body{gap:0}#p{padding:0;border-radius:0;box-shadow:none;background:none}canvas,canvas.lie{height:auto;width:min(100vw,calc((100vh - 76px) * var(--a)));margin:auto;border-radius:0}#k{width:100vw}#k button{padding:0;font-size:14px}#in{display:block}#w{display:none}#s{display:flex;width:100vw;height:30px;padding:0 8px;font-size:12px;align-items:center}#m{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#s select{padding:2px 4px}}
 </style></head><body>
-<div id="p"><canvas id="c" tabindex="0"></canvas><input id="t" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="[[Keyboard]]"><div id="k"><button data-k="4">[[Back]]</button><button data-k="3">[[Home]]</button><button id="kb">[[Keyboard]]</button><button id="r">[[Rotate]]</button><button id="w">[[Full screen]]</button></div></div>
+<div id="p"><canvas id="c" tabindex="0"></canvas><input id="t" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="[[Keyboard]]"><div id="k"><button data-k="4">[[Back]]</button><button data-k="3">[[Home]]</button><button id="kb">[[Keyboard]]</button><button id="r">[[Rotate]]</button><button id="w">[[Full screen]]</button><button id="in">[[Install]]</button></div></div><input id="a" type="file" multiple hidden>
 <div id="s"><span id="m">[[Connecting]]</span><select id="f" aria-label="[[Frames per second]]"><option value="0">[[Dynamic FPS]]</option><option value="30">30 FPS</option><option value="60">60 FPS</option><option value="90">90 FPS</option><option value="120">120 FPS</option></select></div>
 <script>
 const $ = i => document.getElementById(i), c = $('c'), g = c.getContext('2d', { alpha: false });
@@ -24,7 +26,7 @@ const hear = d => {   // 48 kHz, left and right in turn; pieces follow each othe
   const s = ac.createBufferSource(); s.buffer = b; s.connect(ac.destination); s.start(heard); heard += n / 48000;
 };
 function open() {
-  ws = new WebSocket('ws://' + location.host + '/ws'); ws.binaryType = 'arraybuffer'; ws.onopen = () => ac && say('sound');
+  ws = new WebSocket('ws://' + location.host + '/ws' + location.search); ws.binaryType = 'arraybuffer'; ws.onopen = () => ac && say('sound');
   ws.onclose = () => { $('m').textContent = `[[Disconnected, trying again]]`; setTimeout(open, 400); };
   ws.addEventListener('message', e => { if (typeof e.data === 'string' && e.data.startsWith('url http') && confirm(`[[An app wants to open this page in the browser:]]\n\n` + e.data.slice(4, 304))) window.open(e.data.slice(4), '_blank', 'noopener'); });
   ws.onmessage = e => {
@@ -47,6 +49,8 @@ const put = async f => {
   for (let o = 0; o < f.size; o += 32768) { const b = await f.slice(o, o + 32768).arrayBuffer(); await new Promise(r => { more = r; say(b); }); }
   say('done');
 };
+$('in').onclick = () => $('a').click();
+$('a').onchange = async () => { const l = [...$('a').files]; $('a').value = ''; for (const f of l) await put(f); };
 document.ondragover = e => e.preventDefault();
 document.ondrop = async e => { e.preventDefault(); for (const f of [...e.dataTransfer.files]) await put(f); };
 // the picture is as big as it fits, with nothing beside it or above

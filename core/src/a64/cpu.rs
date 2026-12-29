@@ -92,13 +92,13 @@ impl Cpu {
     /// Where an address that was just used leads, without its top byte if that says something of its own
     fn home(&self, a: u64) -> u64 { if self.plain(a) { a } else { a & 0x00ff_ffff_ffff_ffff } }
     // memory that is not there faults here (trap.rs): nothing may have changed yet, and nothing may be left out because nobody needs the result
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[inline(always)] pub fn ld<T: Copy + Default>(&mut self, a: u64) -> T { let mut a = a; if a.wrapping_sub(LOW) >= top() - LOW { a = self.far(a); if a == 0 { return T::default(); } } let v = unsafe { (a as usize as *const T).read_volatile() }; std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst); v }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[inline(always)] pub fn st<T: Copy>(&mut self, a: u64, v: T) { let mut a = a; if a.wrapping_sub(LOW) >= top() - LOW { a = self.far(a); if a == 0 { return; } } unsafe { (a as usize as *mut T).write_volatile(v) } std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst); }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     #[inline(always)] pub fn ld<T: Copy + Default>(&mut self, a: u64) -> T { if self.bad(a) { return T::default(); } unsafe { (a as usize as *const T).read_unaligned() } }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     #[inline(always)] pub fn st<T: Copy>(&mut self, a: u64, v: T) { if self.bad(a) { return; } unsafe { (a as usize as *mut T).write_unaligned(v) } }
     pub fn cond(&self, c: u32) -> bool {
         let r = match c >> 1 { 0 => self.z, 1 => self.c, 2 => self.n, 3 => self.vf, 4 => self.c && !self.z, 5 => self.n == self.vf, 6 => self.n == self.vf && !self.z, _ => return true };
@@ -138,21 +138,24 @@ impl Cpu {
     pub fn stroll(&mut self, n: u32) -> (Stop, u32) { self.go(n, 2) }
     fn go(&mut self, n: u32, how: u32) -> (Stop, u32) {
         self.stop = None;
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         let used = {
+            #[cfg(target_arch = "x86_64")]
             extern "sysv64" fn steps(c: u64, n: u64) -> u64 { unsafe { &mut *(c as *mut Cpu) }.steps((n >> 2) as u32, n as u32 & 3) as u64 }
+            #[cfg(target_arch = "aarch64")]
+            extern "C" fn steps(c: u64, n: u64) -> u64 { unsafe { &mut *(c as *mut Cpu) }.steps((n >> 2) as u32, n as u32 & 3) as u64 }
             self.fetch = false;
             match super::trap::guard(steps, self as *mut Cpu as u64, (n as u64) << 2 | how as u64) {
                 Some(k) => k as u32,
                 None => { if self.fetch { self.fetch = false; self.pc += 4; } self.stop = Some(Stop::Fault(super::trap::address())); 1 }
             }
         };
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         let used = self.steps(n, how);
         match self.stop.take() { None => (Stop::Budget, used), Some(s) => { if matches!(s, Stop::Undef(_) | Stop::Fault(_) | Stop::Brk(_)) { self.pc -= 4; } (s, used) } }
     }
     /// Can there be an instruction? Whoever jumps to nowhere gets a fault for the address he jumped to.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[inline(never)]
     fn page(&mut self, pc: u64) -> bool {
         if pc & 3 != 0 || self.bad(pc) { self.stop = Some(Stop::Fault(pc)); self.pc = pc + 4; return false; }
@@ -163,12 +166,12 @@ impl Cpu {
     fn steps(&mut self, n: u32, how: u32) -> u32 {
         let t = table();
         let mut left = n;
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         let mut page = 1;
         while left != 0 {
             left -= 1;
             let pc = self.pc;
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             if pc >> 12 != page || pc & 3 != 0 { if !self.page(pc) { break; } page = pc >> 12; }
             let i = unsafe { *(pc as usize as *const u32) };
             self.pc = pc + 4;
