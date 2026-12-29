@@ -37,11 +37,15 @@ public abstract class Pm extends IPackageManager.Stub {
 
     PackageParser.Package install(String path) throws Exception {
         PackageParser.Package p = read(path);
-        Sys.setPackage(p.packageName, Bundles.base(path));
-        if (Sys.imageWebView()) makeData(p.applicationInfo);
+        app = p;
+        if ("/system/app/PrebuiltGmsCore.apk".equals(path) && "com.google.android.gms".equals(p.packageName)) attachSharedProvider();
+        Sys.setPackage(p.packageName, Bundles.base(path), sharedProvider != null);
+        if (Sys.imageWebView()) {
+            makeData(p.applicationInfo);
+            if (sharedProvider != null) makeData(sharedProvider.applicationInfo);
+        }
         granted.addAll(grants(p.packageName));
         installed = new File(path).lastModified();
-        app = p;
         if (Sys.imageWebView()) {
             if (Web.Update.NAME.equals(p.packageName)) throw new SecurityException("Reserved WebView package");
             PackageParser.Package provider = read("/system/framework/webview.apk");
@@ -50,7 +54,6 @@ public abstract class Pm extends IPackageManager.Stub {
             // The guest canvas has no HWUI functor renderer. Use Chromium's bitmap path.
             for (PackageParser.Activity activity : p.activities) activity.info.flags &= ~ActivityInfo.FLAG_HARDWARE_ACCELERATED;
         }
-        if ("/system/app/PrebuiltGmsCore.apk".equals(path) && "com.google.android.gms".equals(p.packageName)) attachSharedProvider();
         return p;
     }
     private static final String GSF = "com.google.android.gsf";

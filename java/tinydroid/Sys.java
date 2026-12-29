@@ -64,7 +64,7 @@ public final class Sys {
     /** Who signed an APK: {{scheme}, certificate, ...}, or null. */
     static native byte[][] certs(String apk);
     /** Which app this process is for, and its APK */
-    static native void setPackage(String name, String apk);
+    static native void setPackage(String name, String apk, boolean sharedGsf);
     static native boolean imageWebView();
     /** May a program (a test, a shell) use the app in front? Null, or a line that says why not: core/src/robot.rs */
     static native String robot();

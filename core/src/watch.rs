@@ -115,6 +115,7 @@ pub struct Watch {
     /// the app that runs
     pub who: RefCell<String>,
     pub(crate) webview: Cell<bool>,
+    pub(crate) shared_gsf: Cell<bool>,
     // Shared memory is unlinked on creation. Duplicated descriptors share a file handle.
     pub(crate) regions: RefCell<BTreeMap<u32, (u64, u32)>>, // size at sealing, seal bits
     /// somebody wants to hear of changes in the store without asking, and when it is to be told
@@ -133,10 +134,16 @@ impl Watch {
         if !self.shell.get() {
             if !self.webview.get() || !p.contains("data") { return false; }
             let p = canon(p);
+            if matches!(p.as_str(), "/data" | "/data/user" | "/data/user_de") { return list || write; }
             for root in ["/data/data", "/data/user_de/0"] {
                 if p == root { return list || write; }
                 if let Some(r) = p.strip_prefix(root).and_then(|r| r.strip_prefix('/')) {
                     let owner = r.split('/').next().unwrap();
+                    if self.shared_gsf.get() && owner == "com.google.android.gsf" {
+                        let sub = &r[owner.len()..];
+                        if sub.is_empty() { return list; }
+                        return !within(sub, "/databases") && !within(sub, "/shared_prefs");
+                    }
                     return owner != self.who.borrow().as_str();
                 }
             }
@@ -155,7 +162,7 @@ impl Watch {
     }
 }
 impl Default for Watch {
-    fn default() -> Watch { Watch { ears: Default::default(), on: Cell::new(false), rang: Cell::new(false), cookie: Cell::new(0), shell: Cell::new(false), user: Default::default(), who: Default::default(), webview: Cell::new(false), regions: Default::default(), eager: Cell::new(false), ring: Cell::new(u64::MAX), seen: RefCell::new(Seen { list: vec![], at: BTreeMap::new(), saved: 0, wrote: 0, signed: false, lost: true }), held: Default::default(), now: Cell::new(0), due: Cell::new(u64::MAX) } }
+    fn default() -> Watch { Watch { ears: Default::default(), on: Cell::new(false), rang: Cell::new(false), cookie: Cell::new(0), shell: Cell::new(false), user: Default::default(), who: Default::default(), webview: Cell::new(false), shared_gsf: Cell::new(false), regions: Default::default(), eager: Cell::new(false), ring: Cell::new(u64::MAX), seen: RefCell::new(Seen { list: vec![], at: BTreeMap::new(), saved: 0, wrote: 0, signed: false, lost: true }), held: Default::default(), now: Cell::new(0), due: Cell::new(u64::MAX) } }
 }
 const SHARED: &str = "/storage/emulated/0/";
 /// Does the media store want to know of it? What lies in the folders of single apps is nobody else's business.
@@ -425,8 +432,18 @@ mod tests {
             assert!(w.barred(path, false, false) && w.barred(path, false, true), "{path}");
         }
         assert!(!w.barred("/data/user/0/a.b/app_webview", true, true));
-        assert!(w.barred("/data/user/0", true, false));
+        for root in ["/data", "/data/user", "/data/user/0", "/data/user_de", "/data/user_de/0"] {
+            assert!(w.barred(root, true, false) && w.barred(root, false, true));
+        }
         assert!(!w.barred("/data/user/0", false, false));
+        let db = "/data/user_de/0/com.google.android.gsf/databases/gservices.db";
+        assert!(w.barred(db, false, false));
+        *w.who.borrow_mut() = "com.google.android.gms".into();
+        assert!(w.barred(db, false, true));
+        w.shared_gsf.set(true);
+        assert!(!w.barred(db, false, true));
+        assert!(w.barred("/data/data/com.google.android.gsf/app_webview", false, false));
+        assert!(w.barred("/data/data/com.android.vending/databases", false, false));
     }
     #[test]
     fn what_a_shell_sees() {

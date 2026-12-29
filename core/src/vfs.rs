@@ -202,6 +202,7 @@ impl Named {
     }
     fn rename_(&mut self, a: &str, b: &str) -> Result<(), i32> {
         let ((a, link), (b, over)) = (self.go(a, false, false, true)?, self.go(b, false, false, true)?);
+        if self.watch.shared_gsf.get() && [&*a, &*b].iter().any(|p| matches!(watch::canon(p).as_str(), "/data/data/com.google.android.gsf" | "/data/user_de/0/com.google.android.gsf")) { return Err(EACCES); }
         if self.links.none() { return self.shift(&a, &b); }
         if a == b { return Ok(()); }
         if link { if !over { if self.dir(&self.at(&b).into_owned()) { return Err(EISDIR); } match self.remove_(&b, Some(false)) { Ok(()) | Err(ENOENT) => {} e => return e } } } else {
@@ -251,6 +252,7 @@ impl Fs for Named {
         // (not `go`: without any link it does not make one name out of all that a place has)
         if self.watch.barred(p, false, true) { return Err(EACCES); }
         let p = self.links.way(p, false)?;
+        if self.watch.barred(&p, false, true) { return Err(EACCES); }
         // (shared storage has none on a phone either)
         if !p.starts_with("/data/") { return Err(EPERM); }
         if self.stat(&p, false).is_ok() { return Err(EEXIST); }
@@ -1391,6 +1393,18 @@ mod tests {
         // an empty file that is mapped does not stay open
         f.open("/none", 1 | O_CREAT, 0o600).and_then(|h| f.close(h)).unwrap();
         assert_eq!((f.map_file("/none").map(|m| m.len()), open(&mut f)), (Some(0), 0));
+    }
+    #[test]
+    fn webview_profile_links() {
+        use super::*;
+        let mut fs = Named::new(Box::new(MemFs::new()));
+        for p in ["/data", "/data/system", "/data/user", "/data/user/0", "/data/user/0/a", "/data/user/0/b"] { fs.fs.mkdir(p).unwrap(); }
+        fs.watch.webview.set(true);
+        *fs.watch.who.borrow_mut() = "a".into();
+        fs.symlink("/data/user/0/b", "/data/data/a/link").unwrap();
+        assert_eq!(fs.symlink("/data/user/0/a", "/data/data/a/link/child"), Err(EACCES));
+        assert_eq!(fs.rename("/data/user", "/data/moved"), Err(EACCES));
+        assert_eq!(fs.list("/data/data/a/link"), Err(EACCES));
     }
     #[test]
     fn shared_region_size() {

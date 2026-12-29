@@ -467,8 +467,22 @@ pub fn register(n: &mut Nats) {
         let c = vm.boot("[Ljava/lang/Object;");
         Ok(vm.arr_refs(c, &[n, v]) as u64)
     });
-    n.n("named", |vm, a| { let (n, at) = (vm.str_get(a.r(0)), vm.str_get(a.r(1))); vm.ext.files.fs.name(&n, &at); Ok(0) });
-    n.n("setPackage", |vm, a| { vm.ext.fw.pkg = vm.str_get(a.r(0)); *vm.ext.files.watch.who.borrow_mut() = vm.ext.fw.pkg.clone(); let (p, f) = (vm.ext.fw.pkg.clone(), vm.str_get(a.r(1))); crate::robot::begin(vm, &p, &f); Ok(0) });
+    n.n("named", |vm, a| {
+        let (n, at) = (vm.str_get(a.r(0)), vm.str_get(a.r(1)));
+        if vm.ext.files.watch.webview.get() {
+            let path = crate::vfs::norm(&at);
+            if !path.starts_with("/data/app/") && !path.starts_with("/data/app-lib/") { return err("Ljava/lang/SecurityException;", "Invalid package alias"); }
+        }
+        vm.ext.files.fs.name(&n, &at); Ok(0)
+    });
+    n.n("setPackage", |vm, a| {
+        let (p, f) = (vm.str_get(a.r(0)), vm.str_get(a.r(1)));
+        let watch = &vm.ext.files.watch;
+        if watch.webview.get() && !watch.who.borrow().is_empty() { return err("Ljava/lang/SecurityException;", "WebView profile already bound"); }
+        watch.shared_gsf.set(watch.webview.get() && p == "com.google.android.gms" && f == "/system/app/PrebuiltGmsCore.apk" && a.i(2) != 0);
+        *watch.who.borrow_mut() = p.clone(); vm.ext.fw.pkg = p.clone();
+        crate::robot::begin(vm, &p, &f); Ok(0)
+    });
     n.n("robot", |vm, _| Ok(crate::robot::refused(vm).map_or(0, |s| vm.str_new(&s)) as u64));
     n.n("eager", |vm, a| { vm.ext.files.watch.eager.set(a.i(0) != 0); Ok(0) });
     n.n("trim", |vm, _| { vm.ext.fw.trim = true; vm.heap.gc_request = true; Ok(0) });
