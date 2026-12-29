@@ -1,0 +1,33 @@
+# Only on the branch web-loop, to find out why a test of web pages fails now and then. It goes when that is known.
+name: web-loop
+on: { push: { branches: [web-loop] } }
+permissions: { contents: read }
+concurrency: { group: web-loop, cancel-in-progress: true }
+jobs:
+  loop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy: { fail-fast: false, matrix: { k: [1, 2, 3, 4, 5, 6] } }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - run: A="sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=20"; $A update -q && $A install -yq clang lld openjdk-17-jdk-headless e2fsprogs zip ffmpeg adb
+      # Android's system image out of Google's public package, and the build tools: 700 MB to download, so they are kept
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: android
+        with:
+          path: |
+            image
+            ~/tinydroid-alat
+          key: android-${{ hashFiles('tools/mkimage.py', 'tools/dev/sysroot.py', 'tools/dev/siapkan.sh', 'tools/dev/fdroid.sh', 'tools/start.used') }}
+      - if: steps.android.outputs.cache-hit != 'true'
+        run: bash tools/dev/siapkan.sh -y && bash tools/dev/fdroid.sh
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: linux-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: linux-${{ hashFiles('Cargo.lock') }}-
+      - run: bash tools/dev/java.sh
+      - run: cargo build --profile quick -p tinydroid
+      - run: google-chrome-stable --version; nproc; bash tests/web-loop.sh 14
