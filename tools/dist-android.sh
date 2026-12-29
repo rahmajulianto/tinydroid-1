@@ -41,9 +41,8 @@ if [ -n "${NIKGAPPS_ZIP:-}" ]; then
             unzip -jq "$T/part.zip" '*.apk' -d "$A"
         fi
     done
-    for apk in "$A"/{GoogleServicesFramework,PrebuiltGmsCore,GoogleCalendarSyncAdapter,GoogleContactsSyncAdapter}.apk "$A"/Phonesky/{base,split_config.en,split_config.arm64_v8a,split_phonesky_data_loader,split_phonesky_data_loader.config.arm64_v8a}.apk; do
-        test -s "$apk" || { echo "Missing guest APK: $apk" >&2; exit 1; }
-    done
+    apks=("$A"/{GoogleServicesFramework,PrebuiltGmsCore,GoogleCalendarSyncAdapter,GoogleContactsSyncAdapter}.apk "$A"/Phonesky/{base,split_config.en,split_config.arm64_v8a,split_phonesky_data_loader,split_phonesky_data_loader.config.arm64_v8a}.apk)
+    java -cp "$ALAT/android-15/lib/apksigner.jar" tools/SigningHistory.java "${apks[@]}"
 fi
 (cd $T/image && zip -q -9 -r $D/assets/image.zip .)
 RELEASE=1 bash tests/apk.sh $D "$O"

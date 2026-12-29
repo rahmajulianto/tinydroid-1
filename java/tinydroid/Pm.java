@@ -107,7 +107,21 @@ public abstract class Pm extends IPackageManager.Stub {
         if (c == null) return;
         Signature[] s = new Signature[c.length - 1];
         for (int i = 0; i < s.length; i++) s[i] = new Signature(c[i + 1]);
-        p.mSigningDetails = new PackageParser.SigningDetails(s, c[0][0], null, null);
+        Signature[] history = null;
+        // Only the image builder verifies rotations. Never read sidecars from installed apps.
+        File f = new File(Bundles.base(path) + ".lineage");
+        if (s.length == 1 && "/system/app".equals(f.getParent()) && f.isFile()) {
+            try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.FileInputStream(f))) {
+                history = new Signature[in.readInt()];
+                for (int i = 0; i < history.length; i++) {
+                    int flags = in.readInt();
+                    history[i] = new Signature(android.util.Base64.decode(in.readUTF(), 0));
+                    history[i].setFlags(flags);
+                }
+                if (!s[0].equals(history[history.length - 1])) throw new SecurityException("Wrong signing history: " + path);
+            } catch (java.io.IOException e) { throw new IllegalStateException("Cannot read " + f, e); }
+        }
+        p.mSigningDetails = new PackageParser.SigningDetails(s, c[0][0], null, history);
     }
     /** Only a home screen gets to see what else is installed. */
     boolean home() { if (app != null) for (PackageParser.Activity a : app.activities) for (IntentFilter f : a.intents) if (f.hasCategory(Intent.CATEGORY_HOME)) return true; return false; }
@@ -243,7 +257,11 @@ public abstract class Pm extends IPackageManager.Stub {
         if ((flags & (PackageManager.GET_SIGNATURES | PackageManager.GET_SIGNING_CERTIFICATES)) != 0) {
             PackageParser.Package q = new PackageParser.Package(a.pkg);
             sign(q, a.file);
-            if (q.mSigningDetails.signatures != null) { if ((flags & PackageManager.GET_SIGNATURES) != 0) p.signatures = q.mSigningDetails.signatures.clone(); if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) p.signingInfo = new SigningInfo(q.mSigningDetails); }
+            PackageParser.SigningDetails d = q.mSigningDetails;
+            if (d.signatures != null) {
+                if ((flags & PackageManager.GET_SIGNATURES) != 0) p.signatures = d.hasPastSigningCertificates() ? new Signature[] { d.pastSigningCertificates[0] } : d.signatures.clone();
+                if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) p.signingInfo = new SigningInfo(d);
+            }
         }
         return p;
     }
