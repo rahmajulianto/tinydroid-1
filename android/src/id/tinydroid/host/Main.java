@@ -101,19 +101,21 @@ public class Main extends Activity {
         if (over) { q.destroy(); return; }
         String url = "http://localhost:" + port + "/";
         boolean ready = false;
-        ArrayDeque<String> last = new ArrayDeque<>();
+        // Guest output may contain account data. Never forward it to logcat or the exit screen in Nik.
+        ArrayDeque<String> last = getPackageName().equals("id.tinydroid.host.nik") ? null : new ArrayDeque<>();
         try (BufferedReader in = new BufferedReader(new InputStreamReader(q.getInputStream(), StandardCharsets.UTF_8))) {
             for (String l; (l = in.readLine()) != null; ) {
                 if (!ready && l.equals(url)) {
                     ready = true;
                     runOnUiThread(() -> show(url + "?" + key));
                 }
+                if (last == null) continue;
                 android.util.Log.i("tinydroid", l);
                 last.push(l);
                 if (last.size() > 40) last.removeLast();
             }
         } catch (IOException e) { /* destroy() closes the pipe */ }
-        say(getString(R.string.ended, q.waitFor()) + "\n\n" + String.join("\n", last));
+        say(getString(R.string.ended, q.waitFor()) + (last == null ? "" : "\n\n" + String.join("\n", last)));
     }
 
     private void say(String s) {
