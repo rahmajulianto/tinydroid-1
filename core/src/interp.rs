@@ -11,6 +11,10 @@ use crate::dex::*;
 use crate::heap::*;
 use crate::vm::*;
 
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+#[path = "dexarm.rs"]
+mod dexarm;
+
 pub const FF_NEEDLOCK: u32 = 64;
 pub const FF_STRINIT: u32 = 128;
 
@@ -599,7 +603,19 @@ pub(crate) unsafe fn exec(vm: &mut Vm, t: &mut Thread, budget: &mut i32) -> Stop
     macro_rules! jump { ($d:expr) => {{
         let d = $d as isize;
         pc = pc.offset(d);
-        if d <= 0 { b -= 4; if b <= 0 { stop!(Stop::Yield) } }
+        if d <= 0 {
+            b -= 4;
+            if b <= 0 { stop!(Stop::Yield) }
+            #[cfg(all(target_arch = "aarch64", target_os = "android"))]
+            if d < 0 && !(cfg!(feature = "trace") && vm.trace & T_CALL != 0) && dexarm::enabled() {
+                let start = pc.offset_from(base) as usize;
+                let frame = std::slice::from_raw_parts_mut(regs, (t.sp - t.fp - HDR) as usize);
+                if let Some(next) = dexarm::back(&dex.data[vm.mth(me).code as usize..], start, start + (-d) as usize, frame, &mut b) {
+                    pc = base.add(next);
+                    if b <= 0 { stop!(Stop::Yield) }
+                }
+            }
+        }
     }} }
     // the method on top, which is all in its frame, has code
     macro_rules! code { () => {{

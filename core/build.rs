@@ -19,4 +19,12 @@ fn main() {
     ] { b.define(k, v); }
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") { b.compiler("clang").include("sqlite/include").flag("-nostdlibinc").flag("-fno-builtin-printf").opt_level_str("z"); } else { b.opt_level(2); }
     b.compile("sqlite3");
+    if std::env::var("TARGET").as_deref() == Ok("aarch64-linux-android") {
+        // Rust links without clang's default libraries. __clear_cache lives in compiler-rt.
+        let out = b.get_compiler().to_command().arg("-print-libgcc-file-name").output().unwrap();
+        assert!(out.status.success());
+        let path = String::from_utf8(out.stdout).unwrap();
+        println!("cargo:rustc-link-search=native={}", std::path::Path::new(path.trim()).parent().unwrap().display());
+        println!("cargo:rustc-link-lib=static=clang_rt.builtins-aarch64-android");
+    }
 }

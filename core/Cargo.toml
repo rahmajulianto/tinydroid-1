@@ -17,5 +17,8 @@ image-webp = "0.2"
 symphonia-core = "0.5"
 symphonia-codec-aac = "0.5"
 
+[target.'cfg(all(target_arch = "aarch64", target_os = "android"))'.dependencies]
+libc = "0.2"
+
 [build-dependencies]
 cc = "1"

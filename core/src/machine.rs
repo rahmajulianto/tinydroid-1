@@ -246,7 +246,7 @@ pub fn made_of(vm: &mut Vm, rss: u64, files: u64, budget: u64) -> String {
     #[cfg(target_arch = "x86_64")]
     let code = crate::dj::held() + crate::a64::jit::held();
     #[cfg(not(target_arch = "x86_64"))]
-    let code = 0;
+    let code = crate::a64::jit::held();
     let web = crate::fw::web::memory(vm);
     format!("memory {} MB, goal {}, files {} of it: {}, translated code {}. What it has: Java {} (at least {}), photos {}{}, video frames {}, native blocks of the app {}{}",
         mb(rss << 10), mb(budget << 10), mb(files << 10), vm.host.parts(), mb(code as u64), mb(vm.heap.used_bytes() as u64), mb(vm.heap.live_after_full as u64),

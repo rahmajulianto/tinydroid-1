@@ -10,8 +10,11 @@ pub mod gl;
 pub mod hle;
 #[cfg(target_arch = "x86_64")]
 pub mod jit;
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+#[path = "armjit.rs"]
+pub mod jit;
 /// Without a translator for this machine
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_os = "android"))))]
 pub mod jit { pub fn invalidate(_: u64, _: u64) {} pub fn on() -> bool { false } pub fn held() -> usize { 0 } pub fn why() -> Option<&'static str> { None } pub fn report() -> String { "no translator for this machine".into() } }
 pub mod jni;
 pub mod mediandk;

@@ -200,7 +200,7 @@ const HELP: &str = "  --serve PORT     show the screen at http://localhost:PORT
   --adb [PORT]     let adb of this computer connect to port 5555 or another one; --no-adb: do not
   --budget MB      give file pages back and pack unused memory above this (default 50)
   --no-pack        never pack memory
-  --no-jit         never translate native code of apps, only interpret it (as TINYDROID_JIT=0 does)
+  --no-jit         interpret native code and DEX without JIT (as TINYDROID_JIT=0 does)
   --safe-writes    caches of apps on the disk instead of in memory, and data goes to the disk when an app asks for it
   --fps N          frames per second: 30, 60, 90, 120 or another number; dynamic: as there is something new, up to 60
   --gl gpu|cpu     who draws OpenGL: the graphics card of this computer or the processor; auto: as it fits
@@ -240,7 +240,7 @@ fn main() {
             "--size" => { let (w, h) = v.split_once('x').unwrap(); o.cfg.w = w.parse().unwrap(); o.cfg.h = h.parse().unwrap(); }
             "--program" => { o.program = true; i -= 1; }
             "--no-pack" => { o.nopack = true; i -= 1; }
-            "--no-jit" => { jit = false; i -= 1; }
+            "--no-jit" => { jit = false; std::env::set_var("TINYDROID_JIT", "0"); i -= 1; }
             "--safe-writes" => { disk::SAFE.store(true, std::sync::atomic::Ordering::Relaxed); i -= 1; }
             "--adb" => match v.parse() { Ok(p) => o.adb = Some(p), Err(_) => { o.adb = Some(5555); i -= 1; } },
             "--no-adb" => { noadb = true; i -= 1; }
@@ -312,7 +312,8 @@ fn main() {
     if noadb { o.adb = None; }
     #[cfg(target_arch = "x86_64")]
     if jit { tinydroid_core::a64::jit::offer(os::translate); tinydroid_core::dj::offer(os::java_code); }
-    let _ = jit;
+    #[cfg(all(target_arch = "aarch64", target_os = "android"))]
+    if jit { tinydroid_core::a64::jit::enable(); }
     #[cfg(windows)]
     if o.window && o.sys.is_empty() && !home.join("image/system").exists() { let me = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or("tinydroid.exe".into()); os::window::say(&[&tr!("The folder \"image\" is missing. It belongs next to {0}.", me), &tr!("Extract the whole ZIP file to a folder first, then start {0} from there.", me)]); std::process::exit(1); }
     if o.sys.is_empty() { o.sys = at("image"); }

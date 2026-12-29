@@ -127,6 +127,8 @@ impl Cpu {
     pub fn run(&mut self, n: u32) -> (Stop, u32) {
         #[cfg(target_arch = "x86_64")]
         if super::jit::on() { return super::jit::run(self, n); }
+        #[cfg(all(target_arch = "aarch64", target_os = "android"))]
+        if super::jit::on() { return self.go(n, 3); }
         self.interpret(n)
     }
     /// The same, one by one and without translating anything
@@ -178,6 +180,13 @@ impl Cpu {
             t[(i >> 21) as usize](self, i);
             if self.stop.is_some() { break; }
             if how != 0 && i >> 26 & 7 == 5 && i >> 22 != 0x354 {
+                #[cfg(all(target_arch = "aarch64", target_os = "android"))]
+                if how == 3 {
+                    if self.pc < pc && self.pc >> 12 == page && (i & 0xff00_0010 == 0x5400_0000 || i & 0x7e00_0000 == 0x3400_0000) {
+                        left -= super::jit::back(self, pc, left);
+                    }
+                    continue;
+                }
                 #[cfg(target_arch = "x86_64")]
                 if how == 2 && super::jit::further(self) { continue; }
                 break;

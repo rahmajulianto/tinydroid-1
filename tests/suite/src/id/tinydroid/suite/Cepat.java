@@ -33,6 +33,12 @@ public class Cepat {
     static int deep(int n) { return n == 0 ? 0 : 1 + deep(n - 1); }
     static int bottomless(int n) { return bottomless(n + 1) + 1; }
     static void run(Suite s) {
+        s.test("integer backedges", () -> {
+            // Cross several scheduling slices, including a wrap through Integer.MAX_VALUE.
+            int sum = 0;
+            for (int i = 1; i <= 65536; i++) sum += i;
+            Suite.eq(sum, 0x80008000);
+        });
         s.test("hot numbers", () -> {
             Suite.eq(fib(27), 196418); Suite.eq(loops(3000000), -1945528627); Suite.eq(longs(500000), 2242247671584845974L); Suite.eq(sieve(400000), 33860);
             Suite.eq(Double.doubleToRawLongBits(dbl(500000)), -4241902432818298880L); Suite.eq(sw(800000), -631805614); Suite.eq(strs(30000), -936249856);
