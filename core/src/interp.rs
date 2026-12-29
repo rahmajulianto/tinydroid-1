@@ -15,6 +15,9 @@ use crate::vm::*;
 #[path = "dexarm.rs"]
 mod dexarm;
 
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+pub(crate) fn method_runs() -> usize { dexarm::method_runs() }
+
 pub const FF_NEEDLOCK: u32 = 64;
 pub const FF_STRINIT: u32 = 128;
 
@@ -624,7 +627,40 @@ pub(crate) unsafe fn exec(vm: &mut Vm, t: &mut Thread, budget: &mut i32) -> Stop
         #[cfg(not(target_arch = "x86_64"))]
         { *budget = b; return Stop::Switch }
     }} }
+    macro_rules! ret { ($v:expr, $isref:expr) => {{
+        let v: u64 = $v;
+        let fl = *t.w(t.fp + F_FLAGS);
+        let prev = t.fp - *t.w(t.fp + F_PREV);
+        if fl == FK_DEX && *t.w(prev + F_FLAGS) & FK_MASK == FK_DEX {
+            t.ret = v;
+            t.ret_ref = $isref;
+            t.sp = t.fp;
+            t.fp = prev;
+            load!();
+            pc = pc.add(3);
+            if vm.mth(me).flags & MF_CODE != 0 { save!(); code!() }
+        } else {
+            save!();
+            *budget = b;
+            pop_deliver(vm, t, v, $isref);
+            return Stop::Switch;
+        }
+    }} }
+    // Execute only after dispatch, frame setup, monitor acquisition and invoke debit.
+    macro_rules! leaf { () => {{
+        #[cfg(all(target_arch = "aarch64", target_os = "android"))]
+        // Tiny methods cost more to dispatch through the JIT than to interpret.
+        // insns_size is the final u32 in the DEX code_item header.
+        if pc == base && (16..=128).contains(&base.cast::<u32>().sub(1).read_unaligned())
+            && !(cfg!(feature = "trace") && vm.trace & T_CALL != 0) && dexarm::enabled() {
+            let frame = std::slice::from_raw_parts(regs, (t.sp - t.fp - HDR) as usize);
+            if let Some(v) = dexarm::method(&dex.data[vm.mth(me).code as usize..], frame) {
+                ret!(v as u64, false);
+            }
+        }
+    }} }
     load!();
+    leaf!();
     loop {
         let i = *pc;
         let op = i as u8;
@@ -721,6 +757,7 @@ pub(crate) unsafe fn exec(vm: &mut Vm, t: &mut Thread, budget: &mut i32) -> Stop
                     b -= 8;
                     if b <= 0 { stop!(Stop::Yield) }
                     if f & MF_CODE != 0 { code!() }
+                    leaf!();
                     break;
                 }
                 if f & MF_GETTER != 0 {
@@ -795,25 +832,6 @@ pub(crate) unsafe fn exec(vm: &mut Vm, t: &mut Thread, budget: &mut i32) -> Stop
                     }
                 }
                 break;
-            }
-        }} }
-        macro_rules! ret { ($v:expr, $isref:expr) => {{
-            let v: u64 = $v;
-            let fl = *t.w(t.fp + F_FLAGS);
-            let prev = t.fp - *t.w(t.fp + F_PREV);
-            if fl == FK_DEX && *t.w(prev + F_FLAGS) & FK_MASK == FK_DEX {
-                t.ret = v;
-                t.ret_ref = $isref;
-                t.sp = t.fp;
-                t.fp = prev;
-                load!();
-                pc = pc.add(3);
-                if vm.mth(me).flags & MF_CODE != 0 { save!(); code!() }
-            } else {
-                save!();
-                *budget = b;
-                pop_deliver(vm, t, v, $isref);
-                return Stop::Switch;
             }
         }} }
         match op {

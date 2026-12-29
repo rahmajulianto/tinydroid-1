@@ -6,11 +6,37 @@ mod dexarm;
 fn item(words: &[u16]) -> &'static [u8] {
     let mut data = vec![0; 16];
     data[0] = 4;
+    data[2] = 2;
     data[12..16].copy_from_slice(&(words.len() as u32).to_le_bytes());
     for w in words { data.extend(w.to_le_bytes()); }
     data.leak()
 }
 
+#[test]
+fn integer_methods() {
+    a64::jit::enable();
+    assert!(dexarm::enabled());
+    // static int mix(int x, int y) { int t = x*31 + y; return t < 0 ? ~t : t >>> y; }
+    let mix = item(&[0x00da, 0x1f02, 0x30b0, 0x003b, 4, 0x007c, 0x000f, 0x019a, 0x0300, 0x010f]);
+    let frame = [0xdead, 0xbeef, 1, 2];
+    for _ in 0..32 { assert_eq!(dexarm::method(mix, &frame), None); }
+    let before = dexarm::method_runs();
+    for x in [0u32, 1, 0x8000_0000, u32::MAX] {
+        for y in [0, 1, 31, 32, 35, u32::MAX] {
+            let t = x.wrapping_mul(31).wrapping_add(y);
+            let want = if (t as i32) < 0 { !t } else { t >> (y & 31) };
+            assert_eq!(dexarm::method(mix, &[123, 456, x, y]), Some(want));
+        }
+    }
+    assert_eq!(dexarm::method(mix, &frame[..3]), None);
+    assert_eq!(dexarm::method_runs() - before, 24);
+    for words in [&[0x040f][..], &[0x020f, 0x0071], &[0x0093, 0x0302, 0x000f],
+                  &[0x0238, 1, 0x020f], &[0x0238, 0, 0x020f], &[0x0014, 0x000f],
+                  &[0x0311], &[0x0012], &[0x000e; 129]] {
+        let bad = item(words);
+        for _ in 0..34 { assert_eq!(dexarm::method(bad, &frame), None); }
+    }
+}
 #[test]
 fn integer_loops() {
     a64::jit::enable();

@@ -313,7 +313,11 @@ fn main() {
     #[cfg(target_arch = "x86_64")]
     if jit { tinydroid_core::a64::jit::offer(os::translate); tinydroid_core::dj::offer(os::java_code); }
     #[cfg(all(target_arch = "aarch64", target_os = "android"))]
-    if jit { tinydroid_core::a64::jit::enable(); }
+    if jit {
+        // Only one hand runs guest code on Android; mappings cannot change within a leaf.
+        unsafe { tinydroid_core::a64::jit::memory(os::fs::jit_bytes); }
+        tinydroid_core::a64::jit::enable();
+    }
     #[cfg(windows)]
     if o.window && o.sys.is_empty() && !home.join("image/system").exists() { let me = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or("tinydroid.exe".into()); os::window::say(&[&tr!("The folder \"image\" is missing. It belongs next to {0}.", me), &tr!("Extract the whole ZIP file to a folder first, then start {0} from there.", me)]); std::process::exit(1); }
     if o.sys.is_empty() { o.sys = at("image"); }

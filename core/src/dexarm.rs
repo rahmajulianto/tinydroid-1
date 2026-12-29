@@ -1,43 +1,65 @@
-//! Straight-line DEX integer loops with forward guards. No heap, calls or traps.
+//! DEX integer loops and leaf methods with forward guards. No heap, calls or traps.
 use crate::a64::jit::{self, Code};
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+static METHODS: AtomicUsize = AtomicUsize::new(0);
+pub(super) fn method_runs() -> usize { METHODS.load(Relaxed) }
 
 const HOT: u8 = 32;
 const MAX: usize = 128; // code units before the back edge
 #[derive(Default)]
 struct Slot { key: (usize, usize, usize), hits: u8, code: Option<Code> }
 thread_local! {
-    static CACHE: RefCell<[Slot; 128]> = const { RefCell::new([const { Slot { key: (0,0,0), hits: 0, code: None } }; 128]) };
+    static CACHE: RefCell<[Slot; 256]> = const { RefCell::new([const { Slot { key: (0,0,0), hits: 0, code: None } }; 256]) };
     static DEX: bool = std::env::var("TINYDROID_DEX").as_deref() != Ok("0");
 }
 
 pub(super) fn enabled() -> bool { jit::on() && DEX.with(|v| *v) }
 
 // The immutable, static DEX code item fixes both the bytecode and register count.
-// Check the actual frame size even on cache hits.
-pub(super) fn back(item: &'static [u8], start: usize, end: usize, frame: &mut [u32], budget: &mut i32) -> Option<usize> {
-    if end <= start || end - start > MAX || *budget <= 0 { return None; }
+// Keep methods separate from loops starting at PC zero, including rejected methods.
+fn cached<T>(item: &'static [u8], start: usize, end: usize, nr: usize, run: impl FnOnce(&Code) -> T) -> Option<T> {
     let key = (item.as_ptr() as usize, start, end);
     CACHE.with_borrow_mut(|slots| {
-        let s = &mut slots[((key.0 >> 2) ^ start ^ (key.0 >> 10)) & 127];
+        let index = ((key.0 >> 2) ^ start ^ (key.0 >> 10)) & 127;
+        let s = &mut slots[if end == 0 { index + 128 } else { index }];
         if s.key != key { *s = Slot { key, ..Slot::default() }; }
         if s.hits < HOT { s.hits += 1; return None; }
-        let nr = u16::from_le_bytes(item.get(..2)?.try_into().ok()?) as usize;
-        if frame.len() != nr { return None; }
+        if nr != u16::from_le_bytes(item.get(..2)?.try_into().ok()?) as usize { return None; }
         if s.hits == HOT {
             s.hits += 1;
             let n = u32::from_le_bytes(item.get(12..16)?.try_into().ok()?) as usize;
             if end >= n { return None; }
             let bytes = item.get(16 + start * 2..16 + n * 2)?;
-            s.code = compile(bytes, end - start, nr);
+            let edge = if end == 0 {
+                if n > MAX || u16::from_le_bytes(item[2..4].try_into().ok()?) as usize > nr { return None; }
+                None
+            } else { Some(end - start) };
+            s.code = compile(bytes, edge, nr);
         }
-        let code = s.code.as_ref()?;
+        s.code.as_ref().map(run)
+    })
+}
+
+pub(super) fn method(item: &'static [u8], frame: &[u32]) -> Option<u32> {
+    cached(item, 0, 0, frame.len(), |code| {
+        let run: unsafe extern "C" fn(*const u32) -> u32 = unsafe { std::mem::transmute(code.entry()) };
+        let result = unsafe { run(frame.as_ptr()) };
+        METHODS.fetch_add(1, Relaxed);
+        result
+    })
+}
+
+pub(super) fn back(item: &'static [u8], start: usize, end: usize, frame: &mut [u32], budget: &mut i32) -> Option<usize> {
+    if end <= start || end - start > MAX || *budget <= 0 { return None; }
+    cached(item, start, end, frame.len(), |code| {
         let run: unsafe extern "C" fn(*mut u32, i32) -> u64 = unsafe { std::mem::transmute(code.entry()) };
         let result = unsafe { run(frame.as_mut_ptr(), *budget) };
         let left = (result >> 32) as i32;
         jit::dex_ran((*budget as u32).wrapping_sub(left as u32) / 4);
         *budget = left;
-        Some(start + result as u32 as usize)
+        start + result as u32 as usize
     })
 }
 
@@ -48,7 +70,8 @@ fn imm(out: &mut Vec<u32>, r: u32, v: u32) {
 
 // x0 = frame, w1 = budget, w2 = resume offset, w3 = literal. Cache vregs
 // in caller-saved w4..w17, loading before any branch and spilling at every exit.
-fn compile(bytes: &[u8], end: usize, nr: usize) -> Option<Code> {
+fn compile(bytes: &[u8], edge: Option<usize>, nr: usize) -> Option<Code> {
+    let end = edge.unwrap_or(bytes.len()/2 - 1);
     let word = |p: usize| Some(u16::from_le_bytes(bytes.get(2*p..2*p+2)?.try_into().ok()?) as u32);
     let mut regs = [0u32; 256];
     let mut loads = vec![0xd503_245f]; // bti c
@@ -70,7 +93,13 @@ fn compile(bytes: &[u8], end: usize, nr: usize) -> Option<Code> {
         labels[p] = Some(ops.len());
         let i = word(p)?;
         let (op, aa, a, b) = (i & 255, i >> 8, i >> 8 & 15, i >> 12);
-        if (0x32..=0x3d).contains(&op) {
+        if edge.is_none() && (op == 0x0f || i == 0x0e) {
+            // The frame dies on return. No spills or budget debit for a forward-only leaf.
+            let src = if op == 0x0f { reg(aa)? } else { 31 };
+            ops.extend([0x2a00_03e0 | src << 16, 0xd65f_03c0]); // mov w0,src; ret
+            if p == end { break; }
+            p += 1;
+        } else if (0x32..=0x3d).contains(&op) {
             let (x, y) = if op < 0x38 { (reg(a)?, reg(b)?) } else { (reg(aa)?, 31) };
             let cond = [0, 1, 11, 10, 12, 13][((op - 0x32) % 6) as usize];
             let target = (p as i32 + word(p+1)? as i16 as i32) as usize;
@@ -91,7 +120,7 @@ fn compile(bytes: &[u8], end: usize, nr: usize) -> Option<Code> {
             branches.push((ops.len(), label));
             ops.push(0x5400_0000 | cond);
             p += 2;
-        } else if p == end {
+        } else if edge == Some(p) {
             let delta = match op {
                 0x28 => aa as i8 as i32,
                 0x29 => word(p+1)? as i16 as i32,
@@ -148,16 +177,20 @@ fn compile(bytes: &[u8], end: usize, nr: usize) -> Option<Code> {
         }
         if p > end { return None; }
     }
-    // Only the validated back edge can repeat. Debit exactly as jump! does.
-    ops.extend([0x5280_0002, 0x7100_1021]); // mov w2,#0; subs w1,w1,#4
-    ops.push(0x5400_000c | ((0u32.wrapping_sub(ops.len() as u32) & 0x7ffff) << 5)); // b.gt
+    if edge.is_some() {
+        // Only the validated back edge can repeat. Debit exactly as jump! does.
+        ops.extend([0x5280_0002, 0x7100_1021]); // mov w2,#0; subs w1,w1,#4
+        ops.push(0x5400_000c | ((0u32.wrapping_sub(ops.len() as u32) & 0x7ffff) << 5)); // b.gt
+    }
     for (at, label) in branches {
         let dest = match label { Some(t) => labels[t]?, None => ops.len() };
         ops[at] |= ((dest - at) as u32) << 5;
     }
     let n = loads.len();
     loads.extend(ops);
-    for j in 1..n { loads.push(loads[j] & !0x0040_0000); } // str
-    loads.extend([0xaa01_8040, 0xd65f_03c0]); // orr x0,x2,x1,lsl #32; ret
+    if edge.is_some() {
+        for j in 1..n { loads.push(loads[j] & !0x0040_0000); } // str
+        loads.extend([0xaa01_8040, 0xd65f_03c0]); // orr x0,x2,x1,lsl #32; ret
+    }
     Code::new(&loads)
 }

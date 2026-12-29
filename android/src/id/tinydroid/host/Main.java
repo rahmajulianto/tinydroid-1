@@ -86,9 +86,11 @@ public class Main extends Activity {
         for (byte x : r) key.append(String.format(Locale.ROOT, "%02x", x));
         // as tall as what serve.html leaves of the screen: 76 dp are buttons and the line below them
         int w = Math.min(m.widthPixels, m.heightPixels), h = Math.max(m.widthPixels, m.heightPixels) - Math.round(76 * m.density);
+        // Keep the same dp layout while reducing software raster and WebView upload cost.
+        int width = Math.min(w, 480) & ~1;
         // ponytail: 200 MB, as nothing is packed on Android yet (page.rs, prepare) and the usual 50 would have apps give things back all the time; less when it is
         ProcessBuilder p = new ProcessBuilder(getApplicationInfo().nativeLibraryDir + "/libtinydroid.so", "--serve", "" + port, "--net", "--no-adb", "--no-stats", "--budget", "200",
-            "--sys", image.getPath(), "--data", data.getPath(), "--size", "720x" + (h * 720 / w & ~1), "--dpi", "" + Math.round(160 * m.density * 720 / w), "--locale", Locale.getDefault().toLanguageTag());
+            "--sys", image.getPath(), "--data", data.getPath(), "--size", width + "x" + (h * width / w & ~1), "--dpi", "" + Math.round(160 * m.density * width / w), "--locale", Locale.getDefault().toLanguageTag());
         p.environment().put("TINYDROID_KEY", key.toString());
         p.environment().put("TINYDROID_DNS", getFilesDir() + "/resolv.conf");
         p.environment().put("TZ", TimeZone.getDefault().getID());

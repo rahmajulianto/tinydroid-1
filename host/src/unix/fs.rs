@@ -12,6 +12,14 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 #[derive(Clone, Copy)]
 struct M { end: usize, anon: bool, clean: bool, prot: i32, private: bool }
 static MAPS: std::sync::Mutex<BTreeMap<usize, M>> = std::sync::Mutex::new(BTreeMap::new());
+/// Only private anonymous guest memory. File mappings can fault after truncation.
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+pub fn jit_bytes(a: usize, write: bool) -> usize {
+    let maps = MAPS.lock().unwrap();
+    let Some((_, m)) = maps.range(..=a).next_back() else { return 0 };
+    if !m.anon || m.prot & (if write { 2 } else { 1 }) == 0 { return 0; }
+    m.end.saturating_sub(a)
+}
 /// Those of them that `reclaim` drops: where, up to where, and does it have to ask for each page whether somebody wrote to it? The table above has thousands
 /// of entries all over the heap, most of them stacks, and nobody is to go through it several times a second. Made anew when a mapping of a file came, went or changed.
 static FILES: std::sync::Mutex<Vec<(usize, usize, bool)>> = std::sync::Mutex::new(Vec::new());

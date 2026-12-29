@@ -1,5 +1,10 @@
-//! Android ARM64: compile hot, single-page integer loops. No guest memory access,
-//! calls or indirect jumps inside a leaf. The interpreter owns faults and side exits.
+//! Android ARM64: compile hot, single-page loops. The interpreter owns faults and
+//! side exits. Prove guest memory ranges for the entire slice before entering a leaf.
+#[path = "armvec.rs"]
+mod armvec;
+#[path = "armmem.rs"]
+mod armmem;
+pub use armmem::memory;
 use super::cpu::{Cpu, rd, rn, rm, sext};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -15,8 +20,9 @@ pub fn on() -> bool { ENABLED.load(Relaxed) && !DENIED.load(Relaxed) }
 pub fn held() -> usize { BYTES.load(Relaxed) }
 pub fn why() -> Option<&'static str> { DENIED.load(Relaxed).then_some("cannot publish ARM64 code") }
 pub fn dex_ran(n: u32) { DEX.fetch_add(n as usize, Relaxed); }
+pub fn native_instructions() -> usize { NATIVE.load(Relaxed) }
 pub fn report() -> String {
-    format!("ARM64 JIT {}: {} native instructions, {} DEX iterations, {} KiB", if on() { "on" } else { "off" }, NATIVE.load(Relaxed), DEX.load(Relaxed), held() >> 10)
+    format!("ARM64 JIT {}: {} native instructions, {} DEX iterations, {} Java methods, {} KiB", if on() { "on" } else { "off" }, native_instructions(), DEX.load(Relaxed), crate::interp::method_runs(), held() >> 10)
 }
 
 // One immutable mapping per leaf. Never writable and executable at once.
@@ -55,7 +61,8 @@ impl Drop for Code {
 const HOT: u8 = 32;
 const MAX: usize = 64;
 #[derive(Default)]
-struct Slot { pc: u64, end: u64, hits: u8, words: Vec<u32>, code: Option<Code> }
+struct Slot { pc: u64, end: u64, hits: u8, words: Vec<u32>, code: Option<Leaf> }
+struct Leaf { code: Code, memory: armmem::Plan, vector: bool }
 thread_local! { static CACHE: RefCell<Box<[Slot]>> = RefCell::new((0..256).map(|_| Slot::default()).collect()); }
 
 pub fn invalidate(start: u64, len: u64) {
@@ -89,10 +96,12 @@ pub(super) fn back(c: &mut Cpu, end: u64, left: u32) -> u32 {
             *s = Slot::default();
             return 0;
         }
-        let rounds = left / n;
-        let run: unsafe extern "C" fn(*mut u64, u32, u32) -> u64 = unsafe { std::mem::transmute(code.entry()) };
+        if code.vector && c.fpcr != 0 { return 0; }
+        let rounds = code.memory.limit(c, left / n);
+        if rounds == 0 { return 0; }
+        let run: unsafe extern "C" fn(*mut u64, u32, u32) -> u64 = unsafe { std::mem::transmute(code.code.entry()) };
         let flags = c.nzcv();
-        let result = unsafe { run(c.x.as_mut_ptr(), rounds, flags) };
+        let result = unsafe { run((c as *mut Cpu).cast::<u64>().add(1), rounds, flags) };
         c.set_nzcv(result as u32);
         let remaining = (result >> 32) as u32;
         // A conditional exit occurs before the native iteration counter is decremented.
@@ -103,9 +112,9 @@ pub(super) fn back(c: &mut Cpu, end: u64, left: u32) -> u32 {
     })
 }
 
-// x0 = guest x[], w1 = remaining iterations, x2 = NZCV. x3..x17 cache guest
-// registers. Never assign the platform register, SP, LR or a callee-saved register.
-fn compile(words: &[u32]) -> Option<Code> {
+// x0 = guest x[], w1 = remaining iterations, x2 = NZCV then scratch. x3..x15
+// cache guest registers. x16/x17 save the host FP state around vector loops.
+fn compile(words: &[u32]) -> Option<Leaf> {
     let (&branch, body) = words.split_last()?;
     let delta = sext((branch >> 5 & 0x7ffff) as u64, 19) as i64;
     if delta != -(body.len() as i64) { return None; }
@@ -114,7 +123,7 @@ fn compile(words: &[u32]) -> Option<Code> {
     let mut reg = |r: usize| -> Option<u32> {
         if r == 31 { return Some(31); }
         if regs[r] == 0 {
-            if next > 17 { return None; }
+            if next > 15 { return None; }
             regs[r] = next;
             next += 1;
         }
@@ -128,7 +137,14 @@ fn compile(words: &[u32]) -> Option<Code> {
     } else { return None };
     let mut ops = Vec::with_capacity(body.len());
     let mut dirty = 0u32;
+    let mut vector = false;
+    let mut memory = armmem::Plan::default();
     for &i in body {
+        if armvec::emit(i, &mut ops) { vector = true; continue; }
+        if armmem::access(i) {
+            memory.emit(i, &mut ops, &mut reg, &mut dirty)?;
+            continue;
+        }
         let d = rd(i);
         let dst = reg(d)?;
         let src = reg(rn(i))?;
@@ -147,7 +163,9 @@ fn compile(words: &[u32]) -> Option<Code> {
         ops.push(op);
         dirty |= 1 << d;
     }
+    memory.finish(&mut dirty)?;
     let mut out = vec![0xd51b_4202]; // msr nzcv,x2
+    if vector { out.extend([0xd53b_4410, 0xd53b_4431, 0xd51b_441f]); } // save FPCR/FPSR, use default FPCR
     for (r, &h) in regs.iter().enumerate() {
         if h != 0 { out.push(0xf940_0000 | (r as u32) << 10 | h); }
     }
@@ -158,7 +176,8 @@ fn compile(words: &[u32]) -> Option<Code> {
     for (r, &h) in regs.iter().enumerate() {
         if h != 0 && dirty & (1 << r) != 0 { out.push(0xf900_0000 | (r as u32) << 10 | h); }
     }
+    if vector { out.extend([0xd51b_4410, 0xd51b_4431]); } // restore FPCR/FPSR
     // mrs x0,nzcv; orr x0,x0,x1,lsl #32; ret
     out.extend([0xd53b_4200, 0xaa01_8000, 0xd65f_03c0]);
-    Code::new(&out)
+    Some(Leaf { code: Code::new(&out)?, memory, vector })
 }

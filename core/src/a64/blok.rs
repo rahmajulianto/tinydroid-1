@@ -316,6 +316,11 @@ fn b() -> Option<&'static Blok> { unsafe { B.as_ref() } }
 pub fn provide(s: Space) { unsafe { B = Blok::new(s); } strict::ask(); }
 #[inline] pub fn on() -> bool { b().is_some() }
 #[inline] pub fn inside(a: usize) -> bool { b().is_some_and(|b| b.inside(a)) }
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+pub(super) fn available(a: usize) -> usize {
+    if strict::on() { return 0; }
+    b().and_then(|b| b.block(a)).map_or(0, |(start, n)| start + n - a)
+}
 /// Where the block is, and how many bytes count for it
 #[inline] pub fn alloc(n: usize, al: usize, zero: bool) -> (usize, usize) { let Some(b) = b() else { return (0, 0) }; if strict::on() { return strict::alloc(b, n, al, zero); } b.alloc(n, al, zero) }
 #[inline] pub fn free(a: usize) -> Option<usize> { let b = b()?; if strict::on() { return strict::free(b, a); } b.free(a) }

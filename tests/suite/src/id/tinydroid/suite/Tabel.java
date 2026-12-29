@@ -35,10 +35,25 @@ public class Tabel {
     static Object read(Object o, Class<?> c, String n) throws Exception { Field f = c.getDeclaredField(n); f.setAccessible(true); return f.get(o); }
     static String names(Member[] l) { TreeSet<String> s = new TreeSet<>(); for (Member m : l) if (!m.isSynthetic()) s.add(m.getName()); return s.toString(); }
 
+    static int scramble(int x) {
+        x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+        x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+        x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+        x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+        x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+        x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+        return x;
+    }
+
     static void all(Suite s) {
         s.test("who overrides whom", () -> {
             eq(new Dasar().both(), 110); eq(new Sebelah().both(), 120); eq(new Sebelah().own(), 2); eq(new Anak().both(), 310); eq(new Cucu().both(), 330); eq(((Dasar) new Cucu()).own(), 3);
             Method m = Dasar.class.getDeclaredMethod("own"); eq(m.invoke(new Sebelah()), 1); eq(m.invoke(new Cucu()), 3);
+        });
+        s.test("integer leaf method", () -> {
+            int x = 12345;
+            for (int i = 0; i < 50000; i++) x = scramble(x);
+            eq(x, -879797424); // 300000 xorshift32 steps from 12345
         });
         s.test("a class comes late", () -> {
             Lambat a = new Lambat(); int want = naive(1000); for (int i = 0; i < 300; i++) eq(a.loop(1000), want);
