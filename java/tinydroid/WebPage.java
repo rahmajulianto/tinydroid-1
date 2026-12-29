@@ -655,11 +655,11 @@ public abstract class WebPage implements WebViewProvider, WebViewProvider.ViewDe
 
     // ---- to be seen ----
     private Bitmap shown; private final Paint soft = new Paint(Paint.FILTER_BITMAP_FLAG); private boolean casting; private int casts;
-    /** Pictures come as long as somebody looks, and no more than three before the first of them has been seen. What the browser leaves out for that comes later if nothing newer does (sendLastFrame, which browsers up to 152 do not know): otherwise a page may stay as it was a moment ago. */
+    /** Pictures come as long as somebody looks, and no more than three before the first of them has been seen. What the browser leaves out for that comes later if nothing newer does (sendLastFrame, which browsers up to 152 do not know): otherwise a page may stay as it was a moment ago. For another size it starts anew: Chrome 158 refuses that while it is still at it, so it stops first. */
     private void cast() {
         if (WebEngine.own) { place(); return; }
+        if (casting) { casting = false; say("Page.stopScreencast", null, null); }
         if (seen) { casting = true; int k = ++casts; firm("Page.startScreencast", o("format", "jpeg", "quality", 85, "maxWidth", Math.round(cw * ds) + 2, "maxHeight", Math.round(ch * ds) + 2, "sendLastFrame", true), () -> casting && k == casts); }
-        else if (casting) { casting = false; say("Page.stopScreencast", null, null); }
     }
     private void picture(JSONObject a) {
         // the runtime has put it into place, or says how big it is and waits for a place
@@ -670,7 +670,6 @@ public abstract class WebPage implements WebViewProvider, WebViewProvider.ViewDe
             else {
                 // from before it got another size
                 say("Page.screencastFrameAck", o("sessionId", a.optInt("sessionId")), null);
-                say("Page.stopScreencast", null, null);
                 cast();
                 return;
             }
