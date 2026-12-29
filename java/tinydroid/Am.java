@@ -332,12 +332,25 @@ public abstract class Am extends IActivityManager.Stub {
     }
 
     // ---- providers ----
+    public void publishContentProviders(IApplicationThread caller, List<ContentProviderHolder> providers) {
+        Realm.publish(caller, providers);
+    }
     public ContentProviderHolder getContentProvider(IApplicationThread c, String pkg, String auth, int user, boolean stable) {
         if ("settings".equals(auth)) {
             ProviderInfo p = new ProviderInfo(); p.authority = auth; p.name = "Settings"; p.packageName = "android"; p.applicationInfo = new ApplicationInfo(); p.applicationInfo.packageName = "android"; p.applicationInfo.uid = 1000;
             ContentProviderHolder h = new ContentProviderHolder(p);
             h.provider = Settings.get(); h.noReleaseNeeded = true;
             return h;
+        }
+        ProviderInfo shared = Pm.get().shared(auth);
+        if (shared != null) {
+            if (user != 0 || Binder.getCallingUid() != Pm.UID) return null;
+            Realm r = Realm.of(shared.processName, shared);
+            if (r == null) return null;
+            ContentProviderHolder h = new ContentProviderHolder(new ProviderInfo(shared));
+            h.provider = r.acquire();
+            h.noReleaseNeeded = true;
+            return h.provider == null ? null : h;
         }
         ProviderInfo p = Pm.get().resolveContentProvider(auth, 0x80, 0);
         if (p == null) return null;

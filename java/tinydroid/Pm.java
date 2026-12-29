@@ -40,7 +40,34 @@ public abstract class Pm extends IPackageManager.Stub {
         Sys.setPackage(p.packageName, Bundles.base(path));
         granted.addAll(grants(p.packageName));
         installed = new File(path).lastModified();
-        return app = p;
+        app = p;
+        if ("/system/app/PrebuiltGmsCore.apk".equals(path) && "com.google.android.gms".equals(p.packageName)) attachSharedProvider();
+        return p;
+    }
+    private static final String GSF = "com.google.android.gsf";
+    private static final String GSERVICES = GSF + ".gservices";
+    private ProviderInfo sharedProvider;
+    // Both APKs are verified by the image builder. Only this read-only pair declares a shared UID.
+    private void attachSharedProvider() throws Exception {
+        String path = "/system/app/GoogleServicesFramework.apk";
+        if (app.mSigningDetails.pastSigningCertificates == null || !new File(path + ".lineage").isFile()) return;
+        PackageParser.Package owner = read(path);
+        if (!GSF.equals(owner.packageName) || !"com.google.uid.shared".equals(app.mSharedUserId) ||
+                !app.mSharedUserId.equals(owner.mSharedUserId) || !app.mSigningDetails.signaturesMatchExactly(owner.mSigningDetails))
+            throw new SecurityException("Invalid shared provider identity");
+        for (PackageParser.Provider entry : owner.providers) {
+            ProviderInfo p = entry.info;
+            if (!GSERVICES.equals(p.authority) || !p.exported || !p.enabled || !owner.applicationInfo.enabled || p.multiprocess) continue;
+            PermissionInfo read = permission(owner, p.readPermission), write = permission(owner, p.writePermission);
+            if (read == null || write == null || read.protectionLevel != PermissionInfo.PROTECTION_NORMAL ||
+                    write.protectionLevel != PermissionInfo.PROTECTION_SIGNATURE || !app.requestedPermissions.contains(p.readPermission) ||
+                    !owner.requestedPermissions.contains(p.writePermission)) throw new SecurityException("Invalid provider permissions");
+            sharedProvider = PackageParser.generateProviderInfo(entry, PackageManager.GET_META_DATA, st, 0);
+            return;
+        }
+    }
+    ProviderInfo shared(String auth) {
+        return GSERVICES.equals(auth) && sharedProvider != null && on(sharedProvider) ? sharedProvider : null;
     }
     /** An app as it is known to itself, and to the tests that are an app of their own. */
     PackageParser.Package read(String path) throws Exception {
@@ -244,7 +271,10 @@ public abstract class Pm extends IPackageManager.Stub {
         return new ParceledListSlice<>(l);
     }
     public int getPackageUid(String n, int flags, int user) { return pkg(n) == null ? -1 : "android".equals(n) ? 1000 : UID; }
-    public String[] getPackagesForUid(int uid) { return uid == UID && app != null ? new String[] { app.packageName } : uid == 1000 ? new String[] { "android" } : null; }
+    public String[] getPackagesForUid(int uid) {
+        if (uid == UID && app != null) return sharedProvider == null ? new String[] { app.packageName } : new String[] { app.packageName, GSF };
+        return uid == 1000 ? new String[] { "android" } : null;
+    }
     // whoever gives a list gets as many answers
     public String[] getNamesForUids(int[] u) { String[] r = new String[u.length]; for (int i = 0; i < r.length; i++) r[i] = getNameForUid(u[i]); return r; }
     public String[] currentToCanonicalPackageNames(String[] n) { return n.clone(); }
@@ -337,6 +367,8 @@ public abstract class Pm extends IPackageManager.Stub {
         return null;
     }
     public ProviderInfo resolveContentProvider(String auth, int flags, int user) {
+        ProviderInfo shared = user == 0 ? shared(auth) : null;
+        if (shared != null) return new ProviderInfo(shared);
         if (app != null) for (PackageParser.Provider a : app.providers) if (a.info.authority != null) for (String s : a.info.authority.split(";")) if (s.equals(auth)) return PackageParser.generateProviderInfo(a, flags | 0x200, st, 0);
         return Store.info(auth);
     }

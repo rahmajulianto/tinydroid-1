@@ -37,6 +37,9 @@ final class Realm {
     private static final ArrayList<Realm> all = new ArrayList<>();
     /** The one that is about to begin: null again if nothing came of it */
     private static String next;
+    private static android.content.pm.ProviderInfo startingProvider;
+    private android.content.pm.ProviderInfo provider;
+    private IBinder published;
     final int n, pid;
     final String name;
     IApplicationThread app;
@@ -65,17 +68,21 @@ final class Realm {
     private static native boolean clean(int n);
 
     /** The one for a process of this name, which has begun, but may not have made its Application yet. Null: it fell on the way */
-    static Realm of(String name) {
+    static Realm of(String name) { return of(name, null); }
+    static Realm of(String name, android.content.pm.ProviderInfo provider) {
         synchronized (all) {
             if (all.isEmpty()) { Realm a = new Realm(0, Pm.get().app.applicationInfo.processName); a.app = Am.get().app; a.loader = classes(); all.add(a); }
-            Realm r = find(name);
-            if (r != null) return r;
-            next = name;
-            new Thread(() -> run(name), name.substring(name.indexOf(':') + 1)).start();
             boolean cut = false;
-            while ((r = find(name)) == null && next != null) try { all.wait(); } catch (InterruptedException e) { cut = true; }
-            if (cut) Thread.currentThread().interrupt();
-            return r;
+            try {
+                while (next != null) try { all.wait(); } catch (InterruptedException e) { cut = true; }
+                Realm r = find(name);
+                if (r != null) return r.provider == provider ? r : null;
+                next = name;
+                startingProvider = provider;
+                new Thread(() -> run(name), name.substring(name.indexOf(':') + 1)).start();
+                while ((r = find(name)) == null && name.equals(next)) try { all.wait(); } catch (InterruptedException e) { cut = true; }
+                return r != null && r.provider == provider ? r : null;
+            } finally { if (cut) Thread.currentThread().interrupt(); }
         }
     }
     private static Realm find(String name) { for (Realm r : all) if (r != null && !r.over && r.name.equals(name)) return r; return null; }
@@ -104,7 +111,8 @@ final class Realm {
         String name = next;
         Realm r = new Realm(n, name);
         Pm pm = Pm.get();
-        ApplicationInfo i = pm.getApplicationInfo(pm.app.packageName, 0x400 | 0x80, 0);
+        r.provider = startingProvider;
+        ApplicationInfo i = pm.getApplicationInfo(r.provider == null ? pm.app.packageName : r.provider.packageName, 0x400 | 0x80, 0);
         r.app = t;
         r.apk = ActivityThread.currentActivityThread().getPackageInfoNoCheck(i, Am.compat());
         // classes of its own: the platform would give it those that are there
@@ -137,19 +145,50 @@ final class Realm {
         }
         Bundle core = new Bundle();
         core.putString("time_12_24", Boot.hours());
-        t.bindApplication(name, i, ProviderInfoList.fromList(new ArrayList<>()), null, null, null, null, null, 0, false, false, false, false, new Configuration(Boot.config()), null, null, core, "unknown", null, null, new long[0]);
+        ArrayList<android.content.pm.ProviderInfo> providers = new ArrayList<>();
+        if (r.provider != null) providers.add(r.provider);
+        t.bindApplication(name, i, ProviderInfoList.fromList(providers), null, null, null, null, null, 0, false, false, false, false, new Configuration(Boot.config()), null, null, core, "unknown", null, null, new long[0]);
         new Handler().post(() -> { Providers.endThreadProviderList(null); r.ready(); });
         Log.i("tinydroid", "process " + name + " (" + r.pid + ") begins");
-        synchronized (all) { while (all.size() <= n) all.add(null); all.set(n, r); all.notifyAll(); }
+        synchronized (all) { while (all.size() <= n) all.add(null); all.set(n, r); next = null; startingProvider = null; all.notifyAll(); }
+    }
+    static void publish(IApplicationThread caller, List<android.app.ContentProviderHolder> holders) {
+        int n = now();
+        if (n == 0) return;
+        synchronized (all) {
+            Realm r = all.get(n);
+            if (r.provider == null || r.app != caller || r.over) return;
+            for (android.app.ContentProviderHolder h : holders) {
+                if (!r.provider.authority.equals(h.info.authority) || !r.provider.name.equals(h.info.name)) continue;
+                IBinder b = h.provider.asBinder();
+                if (home(b) != n) throw new SecurityException("Foreign provider binder");
+                r.published = b;
+                all.notifyAll();
+            }
+        }
+    }
+    android.content.IContentProvider acquire() {
+        IBinder b;
+        synchronized (all) {
+            long end = SystemClock.uptimeMillis() + 15000;
+            while (!over && published == null && !ready) {
+                long left = end - SystemClock.uptimeMillis();
+                if (left <= 0 || now() == n) return null;
+                try { all.wait(left); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return null; }
+            }
+            if (over || published == null) return null;
+            b = published;
+        }
+        return android.content.ContentProviderNative.asInterface(see(b));
     }
     /** It has set what whoever begins sets for all. The app may have set that in another way: it gets it back when nobody else is about to do so. */
-    private void ready() { synchronized (all) { if (ready) return; ready = true; if (--busy == 0) { back.run(); back = null; } } }
+    private void ready() { synchronized (all) { if (ready) return; ready = true; all.notifyAll(); if (--busy == 0) { back.run(); back = null; } } }
     private static Runnable back;
     private static int busy;
     /** Nobody is in it any more. */
     private static void gone(int n) {
         Realm r;
-        synchronized (all) { r = n < all.size() ? all.get(n) : null; if (r == null) { next = null; all.notifyAll(); return; } r.over = true; }
+        synchronized (all) { r = n < all.size() ? all.get(n) : null; if (r == null) { next = null; startingProvider = null; all.notifyAll(); return; } r.over = true; r.published = null; all.notifyAll(); }
         Log.i("tinydroid", "process " + r.name + " (" + r.pid + ") has ended");
         r.ready();
         ArrayList<Far> l = new ArrayList<>();
@@ -275,5 +314,5 @@ final class Realm {
     }
 
     /** For ActivityManager.getRunningAppProcesses */
-    ActivityManager.RunningAppProcessInfo info() { ActivityManager.RunningAppProcessInfo i = new ActivityManager.RunningAppProcessInfo(name, pid, new String[] { Pm.get().app.packageName }); i.uid = Pm.UID; i.importance = ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE; return i; }
+    ActivityManager.RunningAppProcessInfo info() { ActivityManager.RunningAppProcessInfo i = new ActivityManager.RunningAppProcessInfo(name, pid, new String[] { provider == null ? Pm.get().app.packageName : provider.packageName }); i.uid = Pm.UID; i.importance = ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE; return i; }
 }
