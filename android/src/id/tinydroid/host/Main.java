@@ -25,9 +25,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.ServerSocket;
-import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.SecureRandom;
@@ -100,17 +98,19 @@ public class Main extends Activity {
         Process q = p.start();
         host = q;
         if (over) { q.destroy(); return; }
-        new Thread(() -> {
-            while (q.isAlive()) {
-                try (Socket s = new Socket()) { s.connect(new InetSocketAddress("127.0.0.1", port), 100); }
-                catch (IOException e) { try { Thread.sleep(100); } catch (InterruptedException x) { return; } continue; }
-                runOnUiThread(() -> show("http://localhost:" + port + "/?" + key));
-                return;
-            }
-        }).start();
+        String url = "http://localhost:" + port + "/";
+        boolean ready = false;
         ArrayDeque<String> last = new ArrayDeque<>();
         try (BufferedReader in = new BufferedReader(new InputStreamReader(q.getInputStream(), StandardCharsets.UTF_8))) {
-            for (String l; (l = in.readLine()) != null; ) { android.util.Log.i("tinydroid", l); last.push(l); if (last.size() > 40) last.removeLast(); }
+            for (String l; (l = in.readLine()) != null; ) {
+                if (!ready && l.equals(url)) {
+                    ready = true;
+                    runOnUiThread(() -> show(url + "?" + key));
+                }
+                android.util.Log.i("tinydroid", l);
+                last.push(l);
+                if (last.size() > 40) last.removeLast();
+            }
         } catch (IOException e) { /* destroy() closes the pipe */ }
         say(getString(R.string.ended, q.waitFor()) + "\n\n" + String.join("\n", last));
     }

@@ -610,7 +610,7 @@ pub(crate) unsafe fn exec(vm: &mut Vm, t: &mut Thread, budget: &mut i32) -> Stop
             b -= 4;
             if b <= 0 { stop!(Stop::Yield) }
             #[cfg(all(target_arch = "aarch64", target_os = "android"))]
-            if d < 0 && !(cfg!(feature = "trace") && vm.trace & T_CALL != 0) && dexarm::enabled() {
+            if d < 0 && dex.loader != 0 && !(cfg!(feature = "trace") && vm.trace & T_CALL != 0) && dexarm::enabled() {
                 let start = pc.offset_from(base) as usize;
                 let frame = std::slice::from_raw_parts_mut(regs, (t.sp - t.fp - HDR) as usize);
                 if let Some(next) = dexarm::back(&dex.data[vm.mth(me).code as usize..], start, start + (-d) as usize, frame, &mut b) {
@@ -649,9 +649,9 @@ pub(crate) unsafe fn exec(vm: &mut Vm, t: &mut Thread, budget: &mut i32) -> Stop
     // Execute only after dispatch, frame setup, monitor acquisition and invoke debit.
     macro_rules! leaf { () => {{
         #[cfg(all(target_arch = "aarch64", target_os = "android"))]
-        // Tiny methods cost more to dispatch through the JIT than to interpret.
+        // Boot DEX churns the app cache on every process switch. Skip it and tiny methods.
         // insns_size is the final u32 in the DEX code_item header.
-        if pc == base && (16..=128).contains(&base.cast::<u32>().sub(1).read_unaligned())
+        if pc == base && dex.loader != 0 && (16..=128).contains(&base.cast::<u32>().sub(1).read_unaligned())
             && !(cfg!(feature = "trace") && vm.trace & T_CALL != 0) && dexarm::enabled() {
             let frame = std::slice::from_raw_parts(regs, (t.sp - t.fp - HDR) as usize);
             if let Some(v) = dexarm::method(&dex.data[vm.mth(me).code as usize..], frame) {
