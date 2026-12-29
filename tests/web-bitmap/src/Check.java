@@ -17,6 +17,9 @@ public class Check extends Activity {
                             Bitmap b = Bitmap.createBitmap(v.getWidth(), v.getHeight(), Bitmap.Config.ARGB_8888);
                             v.draw(new Canvas(b));
                             if (b.getPixel(b.getWidth()/2, b.getHeight()/2) != 0xff18559f) throw new AssertionError("Wrong HTML color");
+                            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                                Log.i("Pixels", view.getWebViewRenderProcess() == null ? "in-process" : "renderer handle present");
+                            }
                             Log.i("Pixels", "HTML rendered");
                         });
                     }
