@@ -318,6 +318,10 @@ impl Machine {
         vm.ext.fw.screen.set(c.w, c.h, c.dpi, if c.rgb565 { crate::gfx::paint::Fmt::Rgb565 } else { crate::gfx::paint::Fmt::Rgba });
         vm.ext.fw.ram_mb = c.ram_mb;
         vm.ext.fw.cache_dir = c.cache.clone();
+        // The ARM64 image may contain an offline provider. Never select it for a networked VM.
+        if cfg!(all(target_os = "android", target_arch = "aarch64")) && !c.net && vm.ext.files.stat("/system/framework/webview.apk", true).is_ok() {
+            vm.ext.files.watch.webview.set(true);
+        }
         vm.ext.app_uid = 10085;
         let locales = crate::natives::world::spoken(crate::natives::bundle::data(&mut vm), &c.locale);
         if locales != c.locale { vm.log(5, "tinydroid", &format!("this image only knows English and Indonesian: {} becomes {locales} (docs/building.md)", c.locale)); }

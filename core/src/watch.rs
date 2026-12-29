@@ -114,6 +114,9 @@ pub struct Watch {
     pub user: RefCell<Option<String>>,
     /// the app that runs
     pub who: RefCell<String>,
+    pub(crate) webview: Cell<bool>,
+    // Shared memory is unlinked on creation. Duplicated descriptors share a file handle.
+    pub(crate) regions: RefCell<BTreeMap<u32, (u64, u32)>>, // size at sealing, seal bits
     /// somebody wants to hear of changes in the store without asking, and when it is to be told
     pub eager: Cell<bool>,
     ring: Cell<u64>,
@@ -127,7 +130,19 @@ impl Watch {
     /// Is this path closed to whoever asks? The app that runs is alone in its process and has what a phone would let it have. The shell is the user of that name:
     /// what apps keep, and what the system keeps, belongs to others. `list`: what is in this folder; `write`: something is to change
     pub fn barred(&self, p: &str, list: bool, write: bool) -> bool {
-        if !self.shell.get() || !p.contains("data") { return false; }
+        if !self.shell.get() {
+            if !self.webview.get() || !p.contains("data") { return false; }
+            let p = canon(p);
+            for root in ["/data/data", "/data/user_de/0"] {
+                if p == root { return list || write; }
+                if let Some(r) = p.strip_prefix(root).and_then(|r| r.strip_prefix('/')) {
+                    let owner = r.split('/').next().unwrap();
+                    return owner != self.who.borrow().as_str();
+                }
+            }
+            return false;
+        }
+        if !p.contains("data") { return false; }
         let p = canon(p);
         if !within(&p, "/data") { return false; }
         let user = self.user.borrow();
@@ -140,7 +155,7 @@ impl Watch {
     }
 }
 impl Default for Watch {
-    fn default() -> Watch { Watch { ears: Default::default(), on: Cell::new(false), rang: Cell::new(false), cookie: Cell::new(0), shell: Cell::new(false), user: Default::default(), who: Default::default(), eager: Cell::new(false), ring: Cell::new(u64::MAX), seen: RefCell::new(Seen { list: vec![], at: BTreeMap::new(), saved: 0, wrote: 0, signed: false, lost: true }), held: Default::default(), now: Cell::new(0), due: Cell::new(u64::MAX) } }
+    fn default() -> Watch { Watch { ears: Default::default(), on: Cell::new(false), rang: Cell::new(false), cookie: Cell::new(0), shell: Cell::new(false), user: Default::default(), who: Default::default(), webview: Cell::new(false), regions: Default::default(), eager: Cell::new(false), ring: Cell::new(u64::MAX), seen: RefCell::new(Seen { list: vec![], at: BTreeMap::new(), saved: 0, wrote: 0, signed: false, lost: true }), held: Default::default(), now: Cell::new(0), due: Cell::new(u64::MAX) } }
 }
 const SHARED: &str = "/storage/emulated/0/";
 /// Does the media store want to know of it? What lies in the folders of single apps is nobody else's business.
@@ -400,6 +415,18 @@ mod tests {
         for i in 0..MANY + 5 { w.dated(&format!("/storage/emulated/0/{i}")); }
         let l = w.take(None);
         assert_eq!((l[0].as_str(), l[2].as_str(), l.len() < 10), ("*", "c/storage/emulated/0/satu", true));
+    }
+    #[test]
+    fn webview_profiles() {
+        let w = Watch::default();
+        w.webview.set(true);
+        *w.who.borrow_mut() = "a.b".into();
+        for path in ["/data/data/a.bc/app_webview", "/data/user/0/a.b/../other", "/data/user_de/0/other/cache", "/data//data/other"] {
+            assert!(w.barred(path, false, false) && w.barred(path, false, true), "{path}");
+        }
+        assert!(!w.barred("/data/user/0/a.b/app_webview", true, true));
+        assert!(w.barred("/data/user/0", true, false));
+        assert!(!w.barred("/data/user/0", false, false));
     }
     #[test]
     fn what_a_shell_sees() {

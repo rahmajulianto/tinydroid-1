@@ -65,6 +65,7 @@ public final class Sys {
     static native byte[][] certs(String apk);
     /** Which app this process is for, and its APK */
     static native void setPackage(String name, String apk);
+    static native boolean imageWebView();
     /** May a program (a test, a shell) use the app in front? Null, or a line that says why not: core/src/robot.rs */
     static native String robot();
     /** Media.stirred is to be called a moment after something has changed in the shared storage. */

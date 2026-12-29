@@ -354,6 +354,7 @@ pub fn register(n: &mut Nats) {
     n.n("vault", vault);
     n.class("Ltinydroid/Sys;");
     n.n("implement", implement);
+    n.n("imageWebView", |vm, _| Ok(vm.ext.files.watch.webview.get() as u64));
     n.n("id", |vm, a| { let w = vm.str_get(a.r(0)); let s = id(vm, &w); Ok(vm.str_new(&s) as u64) });
     n.n("screen", |vm, _| match super::view::grab(vm) { Some(p) => { let v: Vec<i32> = p.iter().map(|c| (c & 0xff00_ff00 | (c & 0xff) << 16 | c >> 16 & 0xff) as i32).collect(); Ok(vm.arr_ints(&v) as u64) } None => Ok(0) });
     n.n("caller", |vm, a| { let t = vm.t().id; let l = &mut vm.ext.fw.callers; l.retain(|x| x.0 != t); if a.i(0) != 0 { l.push((t, a.i(0))); } Ok(0) });
@@ -488,7 +489,14 @@ pub fn register(n: &mut Nats) {
     });
     n.n("stopWatching(I[I)V", |vm, a| { for i in 0..vm.heap.len(a.r(2)) { let w = vm.heap.r32(a.r(2), 8 + i * 4) as i32; let _ = vm.ext.files.unhear(a.i(1), w); } Ok(0) });
     n.class("Landroid/webkit/WebViewFactory;");
-    n.hook("getProvider()Landroid/webkit/WebViewFactoryProvider;", |vm, _| { let c = vm.boot("Ltinydroid/Web;"); let t = vm.t(); vm.ensure_init(t, c)?; let m = vm.method(c, "get", "()Landroid/webkit/WebViewFactoryProvider;"); Err(Trap::call(m, &[])) });
+    n.hook("getProvider()Landroid/webkit/WebViewFactoryProvider;", |vm, _| {
+        if vm.ext.files.watch.webview.get() {
+            if vm.t().realm != 0 { return err("Ljava/lang/UnsupportedOperationException;", "WebView requires a separate app process"); }
+            return Ok(0); // run the framework factory, including its package and UID checks
+        }
+        let c = vm.boot("Ltinydroid/Web;"); let t = vm.t(); vm.ensure_init(t, c)?;
+        let m = vm.method(c, "get", "()Landroid/webkit/WebViewFactoryProvider;"); Err(Trap::call(m, &[]))
+    });
     // the providers of java.security are made when somebody asks for one (Safe.java, and natives/ssl.rs)
     n.class("Landroid/security/net/config/NetworkSecurityConfigProvider;");
     for s in ["install", "handleNewApplication"] { n.n(s, |vm, a| super::codec::ours(vm, a, "Ltinydroid/Safe;")); }

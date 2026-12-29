@@ -34,6 +34,7 @@ public abstract class Web implements WebViewFactoryProvider {
     abstract static class Update extends IWebViewUpdateService.Stub {
         static final String NAME = "com.android.webview";
         public android.content.pm.PackageInfo getCurrentWebViewPackage() {
+            if (Sys.imageWebView()) return Pm.get().getPackageInfo(NAME, android.content.pm.PackageManager.GET_SIGNATURES | android.content.pm.PackageManager.GET_META_DATA, 0);
             android.content.pm.PackageInfo p = new android.content.pm.PackageInfo();
             android.content.pm.ApplicationInfo a = p.applicationInfo = new android.content.pm.ApplicationInfo();
             a.packageName = p.packageName = NAME; a.processName = NAME; a.nonLocalizedLabel = "Android System WebView"; a.enabled = true; a.uid = android.os.Process.SYSTEM_UID;

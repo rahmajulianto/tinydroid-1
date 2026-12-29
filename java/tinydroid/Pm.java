@@ -38,9 +38,18 @@ public abstract class Pm extends IPackageManager.Stub {
     PackageParser.Package install(String path) throws Exception {
         PackageParser.Package p = read(path);
         Sys.setPackage(p.packageName, Bundles.base(path));
+        if (Sys.imageWebView()) makeData(p.applicationInfo);
         granted.addAll(grants(p.packageName));
         installed = new File(path).lastModified();
         app = p;
+        if (Sys.imageWebView()) {
+            if (Web.Update.NAME.equals(p.packageName)) throw new SecurityException("Reserved WebView package");
+            PackageParser.Package provider = read("/system/framework/webview.apk");
+            if (!Web.Update.NAME.equals(provider.packageName)) throw new SecurityException("Unexpected WebView provider");
+            provider.applicationInfo.uid = UID + 2;
+            // The guest canvas has no HWUI functor renderer. Use Chromium's bitmap path.
+            for (PackageParser.Activity activity : p.activities) activity.info.flags &= ~ActivityInfo.FLAG_HARDWARE_ACCELERATED;
+        }
         if ("/system/app/PrebuiltGmsCore.apk".equals(path) && "com.google.android.gms".equals(p.packageName)) attachSharedProvider();
         return p;
     }
@@ -80,7 +89,7 @@ public abstract class Pm extends IPackageManager.Stub {
         PackageParser.Package p = pp.parsePackage(new File(path), 0);
         sign(p, path);
         ApplicationInfo a = p.applicationInfo;
-        String data = "/data/user/0/" + p.packageName, libs = "/data/app-lib/" + p.packageName;
+        String libs = "/data/app-lib/" + p.packageName;
         new File(libs).mkdirs();
         a.uid = UID;
         // an app sees itself where every phone would have it
@@ -111,8 +120,7 @@ public abstract class Pm extends IPackageManager.Stub {
         }
         a.seInfo = "default"; a.storageUuid = STORAGE;
         a.initForUser(0);
-        for (String s : new String[] { "", "/files", "/cache", "/code_cache", "/databases", "/shared_prefs" }) { new File(data + s).mkdirs(); }
-        new File(a.deviceProtectedDataDir).mkdirs();
+        if (!Sys.imageWebView()) makeData(a);
         for (PackageParser.Instrumentation x : p.instrumentation) {
             InstrumentationInfo i = x.info;
             i.sourceDir = a.sourceDir; i.publicSourceDir = a.publicSourceDir; i.splitNames = p.splitNames; i.splitSourceDirs = a.splitSourceDirs; i.splitPublicSourceDirs = a.splitPublicSourceDirs;
@@ -127,6 +135,11 @@ public abstract class Pm extends IPackageManager.Stub {
 
     /** The HTTP client that was part of Android once: old apps have it, others have to ask. */
     static final String HTTP = "org.apache.http.legacy", HTTP_JAR = "/system/framework/" + HTTP + ".jar";
+    private static void makeData(ApplicationInfo a) {
+        String data = "/data/user/0/" + a.packageName;
+        for (String s : new String[] { "", "/files", "/cache", "/code_cache", "/databases", "/shared_prefs" }) new File(data + s).mkdirs();
+        new File(a.deviceProtectedDataDir).mkdirs();
+    }
     private static boolean wants(ArrayList<String> l) { return l != null && l.contains(HTTP); }
     public String[] getSystemSharedLibraryNames() { return new String[] { HTTP }; }
     static void sign(PackageParser.Package p, String path) {
@@ -300,12 +313,12 @@ public abstract class Pm extends IPackageManager.Stub {
     /** With a SIM card this is a phone, without one a tablet: apps that want a number ask for it. */
     private static final String[] PHONE = { "android.hardware.telephony", "android.hardware.telephony.gsm" };
     private static boolean phone() { return "READY".equals(android.os.SystemProperties.get("gsm.sim.state")); }
-    public boolean hasSystemFeature(String f, int v) { for (String s : FEATURES) if (s.equals(f)) return true; return (PHONE[0].equals(f) || PHONE[1].equals(f)) && phone() || f.equals(PackageManager.FEATURE_WEBVIEW) && WebEngine.able(); }
+    public boolean hasSystemFeature(String f, int v) { for (String s : FEATURES) if (s.equals(f)) return true; return (PHONE[0].equals(f) || PHONE[1].equals(f)) && phone() || f.equals(PackageManager.FEATURE_WEBVIEW) && (Sys.imageWebView() || WebEngine.able()); }
     public ParceledListSlice getSystemAvailableFeatures() {
         ArrayList<FeatureInfo> l = new ArrayList<>();
         ArrayList<String> n = new ArrayList<>(Arrays.asList(FEATURES));
         if (phone()) Collections.addAll(n, PHONE);
-        if (WebEngine.able()) n.add(PackageManager.FEATURE_WEBVIEW);
+        if (Sys.imageWebView() || WebEngine.able()) n.add(PackageManager.FEATURE_WEBVIEW);
         for (String s : n) { FeatureInfo f = new FeatureInfo(); f.name = s; l.add(f); }
         FeatureInfo gl = new FeatureInfo(); gl.reqGlEsVersion = 0x30000; l.add(gl);
         return new ParceledListSlice<>(l);
@@ -319,7 +332,7 @@ public abstract class Pm extends IPackageManager.Stub {
     public boolean hasSigningCertificate(String n, byte[] cert, int type) { return signed(pkg(n), cert, type); }
     public boolean hasUidSigningCertificate(int uid, byte[] cert, int type) { String[] n = getPackagesForUid(uid); return n != null && signed(pkg(n[0]), cert, type); }
     /** Does the app that asks know this package? */
-    private boolean there(String n) { return "android".equals(n) || app != null && app.packageName.equals(n) || sees() && Apps.find(n) != null; }
+    private boolean there(String n) { return "android".equals(n) || app != null && app.packageName.equals(n) || Web.Update.NAME.equals(n) && Sys.imageWebView() || sees() && Apps.find(n) != null; }
     public String getInstallerPackageName(String n) {
         // (stores ask about one app after the other, and to look for one takes a file for each that is installed: once is enough)
         Apps.App a = sees() || app != null && app.packageName.equals(n) ? Apps.find(n) : null;

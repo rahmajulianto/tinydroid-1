@@ -268,11 +268,26 @@ impl Fs for Named {
     fn hasty(&mut self) { self.fs.hasty() }
     fn errand(&mut self) -> Option<Box<dyn FnOnce() + Send>> { self.fs.errand() }
     fn part(&mut self, h: u32, off: u64, len: u64, ino: u64) -> bool { self.parts.push((h, off, len, ino)); true }
-    fn close(&mut self, h: u32) { self.parts.retain(|p| p.0 != h); self.fs.close(h); self.watch.closed(h); }
+    fn close(&mut self, h: u32) { self.watch.regions.borrow_mut().remove(&h); self.parts.retain(|p| p.0 != h); self.fs.close(h); self.watch.closed(h); }
     fn read(&mut self, h: u32, off: u64, b: &mut [u8]) -> Result<usize, i32> { let (off, most) = self.real(h, off); let n = b.len().min(most.min(usize::MAX as u64) as usize); let n = self.fs.read(h, off, &mut b[..n])?; if self.watch.on() { self.watch.read(h); } Ok(n) }
-    fn write(&mut self, h: u32, off: u64, b: &[u8]) -> Result<usize, i32> { let n = self.fs.write(h, off, b)?; self.watch.wrote(h); Ok(n) }
+    fn write(&mut self, h: u32, off: u64, b: &[u8]) -> Result<usize, i32> {
+        if let Some(&(size, seals)) = self.watch.regions.borrow().get(&h) {
+            if seals & 16 != 0 || seals & 4 != 0 && off.saturating_add(b.len() as u64) > size { return Err(EPERM); }
+        }
+        let n = self.fs.write(h, off, b)?; self.watch.wrote(h); Ok(n)
+    }
     fn fstat(&mut self, h: u32) -> Result<Stat, i32> { let s = self.fs.fstat(h)?; Ok(match self.parts.iter().find(|p| p.0 == h) { Some(p) => Stat { mode: S_REG | 0o755, size: p.2, mtime: 0, ino: p.3, nlink: 1 }, None => s }) }
-    fn truncate(&mut self, h: u32, len: u64) -> Result<(), i32> { self.fs.truncate(h, len)?; self.watch.wrote(h); Ok(()) }
+    fn truncate(&mut self, h: u32, len: u64) -> Result<(), i32> {
+        if let Some(&(_, seals)) = self.watch.regions.borrow().get(&h) {
+            if seals & 6 != 0 {
+                let size = self.fs.fstat(h)?.size;
+                if seals & 2 != 0 && len < size || seals & 4 != 0 && len > size { return Err(EPERM); }
+            }
+        }
+        self.fs.truncate(h, len)?;
+        if let Some((size, _)) = self.watch.regions.borrow_mut().get_mut(&h) { *size = len; }
+        self.watch.wrote(h); Ok(())
+    }
     fn map(&mut self, h: u32, off: u64, len: usize, write: bool, shared: bool) -> Result<*mut u8, i32> { if write && shared { self.watch.mapped(h); } let off = self.real(h, off).0; self.fs.map(h, off, len, write, shared) }
     fn unmap(&mut self, p: *mut u8, len: usize) { self.fs.unmap(p, len) }
     fn mmap(&mut self, a: u64, n: usize, prot: i32, flags: i32, h: Option<u32>, off: u64) -> Result<u64, i32> { if let (Some(h), 3) = (h, prot & 2 | flags & 1) { self.watch.mapped(h); } let off = h.map_or(off, |h| self.real(h, off).0); self.fs.mmap(a, n, prot, flags, h, off) }
@@ -690,6 +705,19 @@ impl Files {
     pub fn new(fs: Box<dyn Fs>) -> Files {
         let mk = |k| Some(Rc::new(RefCell::new(OpenFile { kind: k, pos: 0, flags: 2, path: String::new() })));
         Files { news: 0, realm: 0, own: vec![], far: vec![], flocks: vec![], ptys: vec![], gifts: vec![], lost: vec![], left: Default::default(), given: None, options: vec![], patient: None, trail: Trail::default(), fs, fds: vec![mk(FKind::Null), mk(FKind::Log(4)), mk(FKind::Log(5))], synth: BTreeMap::new(), lazy: BTreeMap::new(), now: 0, stirred: false, watch: Default::default(), pipes: BTreeMap::new(), unix: BTreeMap::new(), ports: BTreeMap::new(), port: 0 }
+    }
+    pub(crate) fn seals(&mut self, f: &mut OpenFile, add: Option<u32>) -> Result<u64, i32> {
+        let FKind::File(h) = f.kind else { return Err(22) };
+        let mut regions = self.watch.regions.borrow_mut();
+        let (size, seals) = regions.get_mut(&h).ok_or(22)?;
+        let Some(bits) = add else { return Ok(*seals as u64) };
+        // SEAL, SHRINK, GROW and FUTURE_WRITE. WRITE would need a census of existing mappings.
+        if bits & !23 != 0 { return Err(22); }
+        if *seals & 1 != 0 || f.flags & 3 == 0 { return Err(EPERM); }
+        *size = self.fs.fstat(h)?.size;
+        *seals |= bits;
+        if bits & 16 != 0 { f.flags &= !3; }
+        Ok(0)
     }
     // ---- inotify ----
     pub fn ear(&mut self, flags: i32) -> i32 { let e = self.watch.ear(); self.add(OpenFile { kind: FKind::Ear(e), pos: 0, flags, path: String::new() }) }
@@ -1363,6 +1391,35 @@ mod tests {
         // an empty file that is mapped does not stay open
         f.open("/none", 1 | O_CREAT, 0o600).and_then(|h| f.close(h)).unwrap();
         assert_eq!((f.map_file("/none").map(|m| m.len()), open(&mut f)), (Some(0), 0));
+    }
+    #[test]
+    fn shared_region_size() {
+        use super::*;
+        let mut fs = Named::new(Box::new(MemFs::new()));
+        let h = fs.open("/region", O_CREAT | 2, 0o600).unwrap();
+        fs.truncate(h, 8).unwrap();
+        let mut files = Files::default();
+        files.watch = fs.watch.clone();
+        let mut file = OpenFile { kind: FKind::File(h), pos: 0, flags: 2, path: String::new() };
+        fs.watch.regions.borrow_mut().insert(h, (0, 0));
+        files.fs = Box::new(fs);
+        assert_eq!(files.seals(&mut file, Some(4)), Ok(0));
+        assert_eq!(files.fs.truncate(h, 7), Ok(()));
+        assert_eq!(files.fs.write(h, 7, &[1]), Err(EPERM));
+        assert_eq!(files.seals(&mut file, Some(2)), Ok(0));
+        assert_eq!(files.seals(&mut file, None), Ok(6));
+        let fs = &mut files.fs;
+        assert_eq!(fs.write(h, 6, &[1]), Ok(1));
+        assert_eq!(fs.write(h, 6, &[1,2]), Err(EPERM));
+        assert_eq!(fs.truncate(h, 6), Err(EPERM));
+        assert_eq!(fs.truncate(h, 8), Err(EPERM));
+        assert_eq!(fs.fstat(h).unwrap().size, 7);
+        assert_eq!(files.seals(&mut file, Some(17)), Ok(0));
+        assert_eq!(files.seals(&mut file, None), Ok(23));
+        assert_eq!(files.seals(&mut file, Some(0)), Err(EPERM));
+        assert_eq!(files.fs.write(h, 0, &[1]), Err(EPERM));
+        files.fs.close(h);
+        assert!(files.watch.regions.borrow().is_empty());
     }
     /// Who has a file in his memory keeps it when the file grows.
     #[test]

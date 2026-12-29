@@ -61,18 +61,46 @@ pub fn memory(vm: &mut Vm) -> Result<i32, i32> {
     vm.next_seq += 1;
     let p = format!("/data/local/tmp/.memfd{id}");
     let _ = vm.ext.files.fs.mkdir("/data/local/tmp");
-    let fd = vm.ext.files.open(&p, 2 | O_CREAT, 0o600)?;
-    let _ = vm.ext.files.fs.remove(&p, None);
+    let fd = vm.ext.files.open(&p, 2 | O_CREAT | O_EXCL, 0o600)?;
+    if let Err(e) = vm.ext.files.fs.remove(&p, None) { let _ = vm.ext.files.close(fd); return Err(e); }
+    Ok(fd)
+}
+pub(crate) fn memfd(vm: &mut Vm, flags: u32) -> Result<i32, i32> {
+    if flags & !3 != 0 { return Err(22); }
+    let fd = memory(vm)?;
+    if let FKind::File(h) = vm.ext.files.get(fd)?.borrow().kind {
+        vm.ext.files.watch.regions.borrow_mut().insert(h, (0, if flags & 2 == 0 { 1 } else { 0 }));
+    }
     Ok(fd)
 }
 /// The same with a size (ashmem)
-pub fn shared(vm: &mut Vm, size: u64) -> Result<i32, i32> { let fd = memory(vm)?; let r = match &vm.ext.files.get(fd)?.borrow().kind { FKind::File(h) => { let h = *h; vm.ext.files.fs.truncate(h, size) } _ => Ok(()) }; if r.is_err() { let _ = vm.ext.files.close(fd); } r.map(|_| fd) }
+pub fn shared(vm: &mut Vm, size: u64) -> Result<i32, i32> {
+    let fd = memory(vm)?;
+    let files = &mut vm.ext.files;
+    let result = match files.get(fd)?.borrow().kind {
+        FKind::File(h) => files.fs.truncate(h, size).map(|_| { files.watch.regions.borrow_mut().insert(h, (size, 6)); fd }),
+        _ => Err(22),
+    };
+    if result.is_err() { let _ = files.close(fd); }
+    result
+}
 /// The same with something in it
 pub fn filled(vm: &mut Vm, b: &[u8]) -> Result<i32, i32> { let fd = shared(vm, b.len() as u64)?; match vm.ext.files.write(fd, b, Some(0)) { Ok(n) if n == b.len() => Ok(fd), r => { let _ = vm.ext.files.close(fd); Err(r.err().unwrap_or(28)) } } }
 /// How large it is, if this is such memory
 pub fn shared_size(vm: &mut Vm, fd: i32) -> Option<u64> { if !vm.ext.files.get(fd).ok()?.borrow().path.starts_with("/data/local/tmp/.memfd") { return None; } vm.ext.files.fstat(fd).ok().map(|s| s.size) }
 /// From now on nobody can write into it who does not do that already. What was taken away does not come back.
-pub fn shared_prot(vm: &mut Vm, fd: i32, prot: i32) -> bool { let Ok(f) = vm.ext.files.get(fd) else { return false }; let mut f = f.borrow_mut(); if prot & 2 != 0 { return f.flags & 3 != 0; } f.flags &= !3; true }
+pub fn shared_prot(vm: &mut Vm, fd: i32, prot: i32) -> bool {
+    let Ok(f) = vm.ext.files.get(fd) else { return false };
+    let mut f = f.borrow_mut();
+    let FKind::File(h) = f.kind else { return false };
+    let mut regions = vm.ext.files.watch.regions.borrow_mut();
+    let Some((_, seals)) = regions.get_mut(&h) else { return false };
+    if prot & 2 != 0 { return *seals & 16 == 0; }
+    if *seals & 1 != 0 && *seals & 16 == 0 { return false; }
+    *seals |= 16;
+    f.flags &= !3;
+    true
+}
 pub fn new_fd(vm: &mut Vm, fd: i32) -> Ref {
     let c = vm.boot("Ljava/io/FileDescriptor;");
     let o = vm.heap.new_obj(c);
@@ -369,7 +397,7 @@ pub fn register(n: &mut Nats) {
         }
         Ok(0)
     });
-    n.n("memfd_create", |vm, _| { let fd = sys!(vm, "memfd_create", memory(vm)); Ok(new_fd(vm, fd) as u64) });
+    n.n("memfd_create", |vm, a| { let fd = sys!(vm, "memfd_create", memfd(vm, a.u(2))); Ok(new_fd(vm, fd) as u64) });
     n.n("mmap", |vm, a| {
         // (addr J, len J, prot, flags, fd, off J)
         let (len, prot, fl) = (a.j(3) as usize, a.i(5), a.i(6));
@@ -865,7 +893,8 @@ fn fcntl(vm: &mut Vm, f: Ref, cmd: i32, arg: i32) -> NRes {
     match cmd {
         0 | 1030 => Ok(vm.ext.files.add_fd(f) as u64),
         3 => Ok(f.borrow().flags as u64),
-        4 => { f.borrow_mut().flags = arg; Ok(0) }
+        4 => { let mut g = f.borrow_mut(); g.flags = g.flags & !0xc00 | arg & 0xc00; Ok(0) }
+        1033 | 1034 => Ok(sys!(vm, "fcntl", vm.ext.files.seals(&mut f.borrow_mut(), (cmd == 1033).then_some(arg as u32)))),
         _ => Ok(0),
     }
 }
