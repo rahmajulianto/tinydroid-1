@@ -318,7 +318,22 @@ impl Assets {
         self.invalidate();
     }
     pub fn invalidate(&mut self) { self.bags.clear(); self.large = None; self.best.clear(); }
-    fn assigned(&self, p: &Package) -> u8 { if p.id != 0 { p.id } else { self.dynids.iter().find(|x| x.0 == p.name).map_or(0, |x| x.1) } }
+    pub(super) fn assigned(&self, p: &Package) -> u8 { if p.id != 0 { p.id } else { self.dynids.iter().find(|x| x.0 == p.name).map_or(0, |x| x.1) } }
+    pub(super) fn open_xml(&self, cookie: i32, name: &str) -> Option<Xml> {
+        let i = if cookie > 0 { cookie as usize - 1 } else { self.apks.iter().rposition(|a| a.zip.entry(name).is_some())? };
+        let apk = self.apks.get(i)?;
+        let mut x = Xml::new(apk.zip.read(name)?)?;
+        // XmlBlock can outlive the AssetManager that assigned these package IDs.
+        if let Some(p) = apk.pkgs.first() {
+            if p.id == 0 { x.ids_map.push((0, self.assigned(p))); }
+            for &(k, _) in &p.libs {
+                if k == 0 { continue; }
+                let id = (self.fix(i as i32, 0, (k as u32) << 24) >> 24) as u8;
+                if k != id { x.ids_map.push((k, id)); }
+            }
+        }
+        Some(x)
+    }
     /// Map a package id used inside `p` to the runtime id.
     fn fix(&self, cookie: i32, pkg: usize, id: u32) -> u32 {
         let k = (id >> 24) as u8;
@@ -552,16 +567,20 @@ impl Theme {
 }
 
 // ---- compiled XML ----
-pub struct Xml { pub d: &'static [u8], pub own: Option<Rc<Vec<u8>>>, pub pool: Pool, ids: usize, nids: u32, first: usize }
+pub struct Xml { pub d: &'static [u8], pub own: Option<Rc<Vec<u8>>>, pub pool: Pool, ids: usize, nids: u32, first: usize, ids_map: Vec<(u8, u8)> }
 pub struct Parser { pub x: Rc<Xml>, pub off: usize, pub ev: u16, started: bool, pub src: u32 }
 impl Xml {
+    fn remap(&self, id: u32) -> u32 {
+        if id == 0 { return 0; }
+        self.ids_map.iter().find(|x| x.0 == (id >> 24) as u8).map_or(id, |x| id & 0xff_ffff | (x.1 as u32) << 24)
+    }
     pub fn new(d: std::borrow::Cow<'static, [u8]>) -> Option<Xml> {
         let (d, own): (&'static [u8], _) = match d {
             std::borrow::Cow::Borrowed(b) => (b, None),
             std::borrow::Cow::Owned(v) => { let v = Rc::new(v); (unsafe { std::slice::from_raw_parts(v.as_ptr(), v.len()) }, Some(v)) }
         };
         if d.len() < 8 || rd16(d, 0) != 3 { return None; }
-        let mut x = Xml { d, own, pool: Pool::new(&[]), ids: 0, nids: 0, first: d.len() };
+        let mut x = Xml { d, own, pool: Pool::new(&[]), ids: 0, nids: 0, first: d.len(), ids_map: Vec::new() };
         let mut o = rd16(d, 2) as usize;
         while o + 8 <= d.len() {
             let (t, sz) = (rd16(d, o), rd32(d, o + 4) as usize);
@@ -592,13 +611,41 @@ impl Parser {
     pub fn a_ns(&self, i: u32) -> i32 { self.at(i).map_or(-1, |o| rd32(self.x.d, o) as i32) }
     pub fn a_name(&self, i: u32) -> i32 { self.at(i).map_or(-1, |o| rd32(self.x.d, o + 4) as i32) }
     pub fn a_raw(&self, i: u32) -> i32 { self.at(i).map_or(-1, |o| rd32(self.x.d, o + 8) as i32) }
-    pub fn a_val(&self, i: u32) -> Value { self.at(i).map_or(Value::default(), |o| Value { ty: self.x.d[o + 15], data: rd32(self.x.d, o + 16) }) }
-    pub fn a_res(&self, i: u32) -> u32 { let n = self.a_name(i); if n >= 0 && (n as u32) < self.x.nids { rd32(self.x.d, self.x.ids + n as usize * 4) } else { 0 } }
+    pub fn a_val(&self, i: u32) -> Value {
+        let Some(o) = self.at(i) else { return Value::default() };
+        let data = rd32(self.x.d, o + 16);
+        match self.x.d[o + 15] {
+            T_REF | T_DYNREF => Value { ty: T_REF, data: self.x.remap(data) },
+            T_ATTR | T_DYNATTR => Value { ty: T_ATTR, data: self.x.remap(data) },
+            ty => Value { ty, data },
+        }
+    }
+    pub fn a_res(&self, i: u32) -> u32 { let n = self.a_name(i); if n >= 0 && (n as u32) < self.x.nids { self.x.remap(rd32(self.x.d, self.x.ids + n as usize * 4)) } else { 0 } }
 }
 
 #[cfg(test)]
 mod tests {
     use super::Config;
+    #[test]
+    fn shared_xml() {
+        use super::*;
+        for (ty, data, expected, id) in [
+            (T_DYNREF, 0x00140000u32, T_REF, 0x03140000), (T_DYNATTR, 0x02010001, T_ATTR, 0x04010001),
+            (T_REF, 0, T_REF, 0), (T_REF, 0x01010025, T_REF, 0x01010025), (T_STR, 7, T_STR, 7),
+        ] {
+            let mut b = vec![0; 64];
+            b[..8].copy_from_slice(&[3,0,8,0,64,0,0,0]);
+            b[8..16].copy_from_slice(&[2,1,16,0,56,0,0,0]);
+            b[32..38].copy_from_slice(&[20,0,20,0,1,0]);
+            b[59] = ty;
+            b[60..].copy_from_slice(&data.to_le_bytes());
+            let mut x = Xml::new(std::borrow::Cow::Owned(b)).unwrap();
+            x.ids_map = vec![(0,3), (2,4)];
+            let mut p = Parser::new(Rc::new(x), 0);
+            assert_eq!(p.next(), 2);
+            assert_eq!(p.a_val(0), Value { ty: expected, data: id });
+        }
+    }
     fn c(l: &[u8; 2], country: &[u8; 2], script: &[u8; 4]) -> Config { Config { lang: *l, country: *country, script: *script, ..Default::default() } }
     #[test]
     fn scripts() {

@@ -149,10 +149,6 @@ fn resolve_attrs(vm: &mut Vm, a: A, themed: bool) -> NRes {
 }
 fn open_file(m: &Assets, name: &str) -> Option<(usize, Asset)> { m.apks.iter().enumerate().rev().find_map(|(i, a)| Asset::new(&a.zip, name).map(|x| (i, x))) }
 fn fnf<T>(n: &str) -> Result<T, Trap> { err("Ljava/io/FileNotFoundException;", n) }
-fn open_xml(m: &Assets, cookie: i32, name: &str) -> Option<Xml> {
-    let z = if cookie > 0 { &m.apks.get(cookie as usize - 1)?.zip } else { &m.apks.iter().rev().find(|a| a.zip.entry(name).is_some())?.zip };
-    Xml::new(z.read(name)?)
-}
 fn pfd(vm: &mut Vm, m: &Assets, c: usize, name: &str, off: Ref) -> NRes {
     let Some(z) = m.apks.get(c).map(|a| &a.zip) else { return fnf(name) };
     let e = match z.entry(name) { Some(e) if e.method == 0 => e, Some(_) => return err("Ljava/io/FileNotFoundException;", format!("{name}: this file can not be opened as a file descriptor; it is probably compressed")), None => return fnf(name) };
@@ -278,8 +274,10 @@ pub fn register(n: &mut Nats) {
     n.n("nativeGetAssignedPackageIdentifiers", |vm, a| {
         let k = vm.boot("Landroid/util/SparseArray;");
         let o = vm.heap.new_obj(k);
-        let mut v: Vec<(u32, String)> = am(a.j(0)).apks.iter().flat_map(|x| x.pkgs.iter().map(|p| (p.id as u32, p.name.clone()))).collect();
-        v.sort();
+        let m = am(a.j(0));
+        let mut v: Vec<_> = m.apks.iter().flat_map(|x| &x.pkgs).map(|p| (m.assigned(p), p.name.as_str())).collect();
+        v.sort_unstable();
+        v.dedup_by_key(|x| x.0);
         let ks = vm.arr_ints(&v.iter().map(|x| x.0 as i32).collect::<Vec<_>>());
         let ss: Vec<Ref> = v.iter().map(|x| vm.str_new(&x.1)).collect();
         let vs = vm.arr_refs(vm.k.object_arr, &ss);
@@ -294,7 +292,7 @@ pub fn register(n: &mut Nats) {
     n.n("nativeOpenNonAsset", |vm, a| { let s = vm.str_get(a.r(3)); let m = am(a.j(0)); let c = a.i(2); let r = if c > 0 { m.apks.get(c as usize - 1).and_then(|x| Asset::new(&x.zip, &s)) } else { open_file(m, &s).map(|x| x.1) }; match r { Some(x) => Ok(crate::handle(x)), None => fnf(&s) } });
     n.n("nativeOpenAssetFd", |vm, a| { let s = format!("assets/{}", vm.str_get(a.r(2))); let m = am(a.j(0)); match open_file(m, &s) { Some(x) => pfd(vm, m, x.0, &s, a.r(3)), None => fnf(&s) } });
     n.n("nativeOpenNonAssetFd", |vm, a| { let s = vm.str_get(a.r(3)); let m = am(a.j(0)); let c = if a.i(2) > 0 { a.i(2) as usize - 1 } else { match open_file(m, &s) { Some(x) => x.0, None => return fnf(&s) } }; pfd(vm, m, c, &s, a.r(4)) });
-    n.n("nativeOpenXmlAsset", |vm, a| { let s = vm.str_get(a.r(3)); match open_xml(am(a.j(0)), a.i(2), &s) { Some(x) => Ok(crate::handle(Rc::new(x))), None => fnf(&s) } });
+    n.n("nativeOpenXmlAsset", |vm, a| { let s = vm.str_get(a.r(3)); match am(a.j(0)).open_xml(a.i(2), &s) { Some(x) => Ok(crate::handle(Rc::new(x))), None => fnf(&s) } });
     n.n("nativeAssetDestroy", |_, a| { free::<Asset>(a.j(0)); Ok(0) });
     n.n("nativeAssetReadChar", |_, a| { let mut b = [0]; Ok(if asset(a.j(0)).read(&mut b) == 1 { b[0] as u64 } else { u32::MAX as u64 }) });
     n.n("nativeAssetRead", |vm, a| { let b = vm.cut(a.r(2), a.u(3), a.u(4))?; if b.is_empty() { return Ok(0); } let k = asset(a.j(0)).read(b); Ok(if k == 0 { u32::MAX as u64 } else { k as u64 }) });
